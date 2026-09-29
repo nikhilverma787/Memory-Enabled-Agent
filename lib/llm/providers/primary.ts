@@ -1,0 +1,119 @@
+import { LLMProvider, GenerateInput, GenerateResult } from "../types";
+import { ProviderError } from "../errors";
+
+export interface OpenAICompatibleConfig {
+  id?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  defaultModel?: string;
+  timeoutMs?: number;
+}
+
+export class OpenAICompatibleProvider implements LLMProvider {
+  public readonly id: string;
+  private apiKey: string;
+  private baseUrl: string;
+  private defaultModel: string;
+  private timeoutMs: number;
+
+  constructor(config: OpenAICompatibleConfig = {}) {
+    this.id = config.id || "openai-primary";
+    this.apiKey = config.apiKey || process.env.LLM_API_KEY || "";
+    this.baseUrl = (config.baseUrl || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
+    this.defaultModel = config.defaultModel || process.env.LLM_MODEL || "gpt-4o-mini";
+    this.timeoutMs = config.timeoutMs || 30000;
+  }
+
+  async generate(input: GenerateInput): Promise<GenerateResult> {
+    const start = Date.now();
+    const model = input.model || this.defaultModel;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    if (input.signal) {
+      input.signal.addEventListener("abort", () => controller.abort());
+    }
+
+    try {
+      const requestPayload: Record<string, unknown> = {
+        model,
+        messages: input.messages.map((m) => ({
+          role: m.role,
+          content: m.content,
+        })),
+        max_tokens: input.maxOutputTokens || 1024,
+        temperature: input.temperature ?? 0.7,
+      };
+
+      if (input.tools && input.tools.length > 0) {
+        requestPayload.tools = input.tools;
+      }
+
+      const response = await fetch(`${this.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify(requestPayload),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeout);
+
+      if (!response.ok) {
+        let errorData: { error?: { message?: string } } = {};
+        try {
+          errorData = (await response.json()) as { error?: { message?: string } };
+        } catch {
+          // Non-JSON response
+        }
+
+        const msg = errorData?.error?.message || `Provider responded with status ${response.status}`;
+        if (response.status === 401 || response.status === 403) {
+          throw new ProviderError(msg, "AUTHENTICATION_ERROR", this.id, false, response.status);
+        } else if (response.status === 429) {
+          throw new ProviderError(msg, "RATE_LIMIT", this.id, true, response.status);
+        } else if (response.status >= 500) {
+          throw new ProviderError(msg, "SERVER_ERROR", this.id, true, response.status);
+        } else if (response.status === 400 && msg.includes("context length")) {
+          throw new ProviderError(msg, "CONTEXT_TOO_LARGE", this.id, false, response.status);
+        } else {
+          throw new ProviderError(msg, "INVALID_REQUEST", this.id, false, response.status);
+        }
+      }
+
+      const data = await response.json();
+      const choice = data.choices?.[0];
+      const content = choice?.message?.content || "";
+      const toolCalls = choice?.message?.tool_calls;
+      const usage = data.usage || {};
+
+      return {
+        content,
+        provider: this.id,
+        model,
+        requestId: data.id || `req-${Date.now()}`,
+        usage: {
+          inputTokens: usage.prompt_tokens,
+          outputTokens: usage.completion_tokens,
+          totalTokens: usage.total_tokens,
+        },
+        finishReason: choice?.finish_reason || "stop",
+        latencyMs: Date.now() - start,
+        toolCalls: Array.isArray(toolCalls) ? toolCalls : undefined,
+      };
+    } catch (err: unknown) {
+      clearTimeout(timeout);
+      if (err instanceof ProviderError) {
+        throw err;
+      }
+      if (err instanceof Error && err.name === "AbortError") {
+        throw new ProviderError("Request timed out", "TIMEOUT", this.id, true, 408);
+      }
+      const msg = err instanceof Error ? err.message : "Network error";
+      throw new ProviderError(msg, "NETWORK_ERROR", this.id, true);
+    }
+  }
+}
