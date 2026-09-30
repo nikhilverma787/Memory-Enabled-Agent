@@ -1,0 +1,173 @@
+import { ToolExecutionContext, ToolExecutionResult } from "../types";
+import { ToolRegistry, getToolRegistry } from "./registry";
+import { query } from "@/lib/db/client";
+import { logger } from "@/lib/observability/logger";
+
+export interface ToolExecutorConfig {
+  timeoutMs?: number;
+  registry?: ToolRegistry;
+}
+
+export class ToolExecutor {
+  private registry: ToolRegistry;
+  private defaultTimeoutMs: number;
+
+  constructor(config: ToolExecutorConfig = {}) {
+    this.registry = config.registry || getToolRegistry();
+    this.defaultTimeoutMs = config.timeoutMs || 10000;
+  }
+
+  async executeTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext,
+    timeoutMs?: number
+  ): Promise<ToolExecutionResult> {
+    const start = Date.now();
+    const effectiveTimeout = timeoutMs || this.defaultTimeoutMs;
+
+    logger.info("Executing tool call", {
+      toolName,
+      userId: context.userId,
+      sessionId: context.sessionId,
+    });
+
+    // 1. Tool Existence Check
+    const tool = this.registry.get(toolName);
+    if (!tool) {
+      const durationMs = Date.now() - start;
+      const result: ToolExecutionResult = {
+        toolName,
+        status: "rejected",
+        args,
+        error: `Tool "${toolName}" is not registered in the tool catalog.`,
+        durationMs,
+      };
+      await this.recordAudit(context, result);
+      return result;
+    }
+
+    // 2. Authentication & Permission Check
+    if (tool.requiresAuth !== false && !context.userId) {
+      const durationMs = Date.now() - start;
+      const result: ToolExecutionResult = {
+        toolName,
+        status: "rejected",
+        args,
+        error: `Unauthorized: Tool "${toolName}" requires an authenticated user identity.`,
+        durationMs,
+      };
+      await this.recordAudit(context, result);
+      return result;
+    }
+
+    // 3. Schema & Required Fields Validation
+    if (tool.inputSchema.required) {
+      for (const reqField of tool.inputSchema.required) {
+        if (args[reqField] === undefined || args[reqField] === null || args[reqField] === "") {
+          const durationMs = Date.now() - start;
+          const result: ToolExecutionResult = {
+            toolName,
+            status: "rejected",
+            args,
+            error: `Missing required argument: "${reqField}" for tool "${toolName}".`,
+            durationMs,
+          };
+          await this.recordAudit(context, result);
+          return result;
+        }
+      }
+    }
+
+    // 4. Time-bounded Execution Sandbox
+    const controller = new AbortController();
+    const timeoutHandle = setTimeout(() => controller.abort(), effectiveTimeout);
+
+    try {
+      const toolPromise = tool.handler(
+        {
+          ...context,
+          signal: controller.signal,
+        },
+        args
+      );
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener("abort", () => {
+          reject(new Error(`Tool execution timed out after ${effectiveTimeout}ms`));
+        });
+      });
+
+      const data = await Promise.race([toolPromise, timeoutPromise]);
+      clearTimeout(timeoutHandle);
+
+      const durationMs = Date.now() - start;
+      const result: ToolExecutionResult = {
+        toolName,
+        status: "success",
+        args,
+        result: data,
+        durationMs,
+      };
+
+      await this.recordAudit(context, result);
+      return result;
+    } catch (err: unknown) {
+      clearTimeout(timeoutHandle);
+      const durationMs = Date.now() - start;
+      const isTimeout =
+        controller.signal.aborted ||
+        (err instanceof Error && err.message.toLowerCase().includes("timed out"));
+
+      const result: ToolExecutionResult = {
+        toolName,
+        status: isTimeout ? "timed_out" : "failed",
+        args,
+        error: err instanceof Error ? err.message : String(err),
+        durationMs,
+      };
+
+      await this.recordAudit(context, result);
+      return result;
+    }
+  }
+
+  private async recordAudit(
+    context: ToolExecutionContext,
+    result: ToolExecutionResult
+  ): Promise<void> {
+    try {
+      await query(
+        `INSERT INTO public.tool_executions (
+           user_id, session_id, client_turn_id, message_id,
+           tool_name, arguments, result, status, error_message, duration_ms
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          context.userId,
+          context.sessionId || null,
+          context.clientTurnId || null,
+          context.messageId || null,
+          result.toolName,
+          JSON.stringify(result.args),
+          result.result !== undefined ? JSON.stringify(result.result) : null,
+          result.status,
+          result.error || null,
+          result.durationMs,
+        ]
+      );
+    } catch (auditErr) {
+      // Audit failure must never crash the operational pipeline, but log warning
+      logger.warn("Failed to record tool execution audit", { error: String(auditErr) });
+    }
+  }
+}
+
+let defaultToolExecutor: ToolExecutor | null = null;
+
+export function getToolExecutor(): ToolExecutor {
+  if (!defaultToolExecutor) {
+    defaultToolExecutor = new ToolExecutor();
+  }
+  return defaultToolExecutor;
+}
