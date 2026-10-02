@@ -1,0 +1,1072 @@
+openapi: 3.1.0
+info:
+  title: Conversation AI — Memory-Enabled Conversational Agent API
+  version: 1.0.0
+  description: >
+    API-first, multi-tiered memory conversational AI system featuring pgvector semantic retrieval,
+    strict user isolation, long-term memory lifecycle management, thin route controllers,
+    modular service architecture, and Model Context Protocol (MCP) JSON-RPC 2.0 interface.
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Local Development Server (v1)
+
+paths:
+  /health:
+    get:
+      summary: Health & System Readiness
+      description: Returns health status of PostgreSQL, pgvector extension, LLM router, and embedding provider.
+      responses:
+        '200':
+          description: System healthy and operational
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: System unhealthy or database unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/signup:
+    post:
+      summary: User Registration
+      description: Registers a new user account with secure password hashing and optional Supabase Auth synchronization.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignupRequest'
+      responses:
+        '201':
+          description: User registered successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Email already registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/login:
+    post:
+      summary: User Authentication
+      description: Authenticates user credentials and issues a signed JWT session token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Successfully authenticated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          description: Invalid email or password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/me:
+    get:
+      summary: Get Current User Profile
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfileResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /auth/logout:
+    post:
+      summary: Invalidate Session
+      responses:
+        '200':
+          description: Session invalidated and cookies cleared
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                    example: Logged out successfully
+
+  /auth/reset-password:
+    post:
+      summary: Request Password Reset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+      responses:
+        '200':
+          description: Password reset instructions dispatched if account exists
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+
+  /sessions:
+    get:
+      summary: List Conversation Sessions
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 50
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            default: 0
+      responses:
+        '200':
+          description: List of sessions for authenticated user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Session'
+    post:
+      summary: Create Conversation Session
+      security:
+        - BearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  default: New chat
+      responses:
+        '201':
+          description: Created session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session:
+                    $ref: '#/components/schemas/Session'
+
+  /sessions/{sessionId}:
+    parameters:
+      - in: path
+        name: sessionId
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Get Session Details
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Session details
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session:
+                    $ref: '#/components/schemas/Session'
+        '404':
+          description: Session not found or inaccessible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      summary: Update Session
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                status:
+                  type: string
+                  enum: [active, archived]
+      responses:
+        '200':
+          description: Updated session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session:
+                    $ref: '#/components/schemas/Session'
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Delete Session
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Session deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /sessions/{sessionId}/messages:
+    parameters:
+      - in: path
+        name: sessionId
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: List Session Messages
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 50
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            default: 0
+        - in: query
+          name: order
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+      responses:
+        '200':
+          description: Paginated list of messages for session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Message'
+                  pagination:
+                    type: object
+                    properties:
+                      limit:
+                        type: integer
+                      offset:
+                        type: integer
+                      total:
+                        type: integer
+                      hasMore:
+                        type: boolean
+        '404':
+          description: Session not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /chat:
+    post:
+      summary: Process Chat Turn
+      description: >
+        Executes a complete chat turn with deterministic token budgeting,
+        inline pgvector turn indexing, idempotency tracking via clientTurnId,
+        and resilient multi-model routing.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+      responses:
+        '200':
+          description: Chat turn completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatTurnResponse'
+        '400':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Session not found or inaccessible
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: Rate limit exceeded (sliding window of 60 turns/minute)
+          headers:
+            X-RateLimit-Limit:
+              schema:
+                type: integer
+              description: Maximum requests permitted per window
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+              description: Remaining requests in current window
+            X-RateLimit-Reset:
+              schema:
+                type: integer
+              description: Timestamp when window resets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: LLM provider service unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /chat/context:
+    post:
+      summary: Synthesize Conversation Context
+      description: Returns multi-tiered context and diagnostics without invoking LLM completion.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                sessionId:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Synthesized context messages and retrieval diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContextResponse'
+
+  /history/search:
+    get:
+      summary: Cross-Session Semantic & FTS Search (Query Params)
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: query
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            default: 5
+        - in: query
+          name: sessionId
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Historical conversation turn excerpts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  excerpts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/HistoryExcerpt'
+    post:
+      summary: Cross-Session Semantic & FTS Search (Body)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query:
+                  type: string
+                limit:
+                  type: integer
+                  default: 5
+                sessionId:
+                  type: string
+      responses:
+        '200':
+          description: Historical conversation turn excerpts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  excerpts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/HistoryExcerpt'
+
+  /memories:
+    get:
+      summary: List Long-Term Memories
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: status
+          schema:
+            type: string
+            enum: [active, superseded, deleted]
+            default: active
+        - in: query
+          name: category
+          schema:
+            type: string
+            enum: [global, contextual]
+        - in: query
+          name: key
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of long-term memories
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  memories:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Memory'
+    post:
+      summary: Create or Supersede Memory
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMemoryRequest'
+      responses:
+        '201':
+          description: Memory created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  memory:
+                    $ref: '#/components/schemas/Memory'
+        '200':
+          description: Memory superseded atomically
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  memory:
+                    $ref: '#/components/schemas/Memory'
+                  superseded:
+                    type: boolean
+                    example: true
+        '409':
+          description: Memory key conflict (key already active in context)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /memories/{memoryId}:
+    parameters:
+      - in: path
+        name: memoryId
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      summary: Update or Supersede Memory
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+                category:
+                  type: string
+                  enum: [global, contextual]
+                key:
+                  type: string
+                  nullable: true
+                supersede:
+                  type: boolean
+      responses:
+        '200':
+          description: Memory updated or superseded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  memory:
+                    $ref: '#/components/schemas/Memory'
+                  superseded:
+                    type: boolean
+        '404':
+          description: Memory not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Delete Memory (Soft-Delete)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Memory soft-deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '404':
+          description: Memory not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /mcp:
+    post:
+      summary: Model Context Protocol (MCP) JSON-RPC 2.0 Endpoint
+      description: >
+        Official MCP endpoint adhering to JSON-RPC 2.0 specifications.
+        Supports initialize, tools/list, and tools/call (search_conversation_history,
+        get_user_context, manage_memory, list_sessions, calculate).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc:
+                  type: string
+                  example: "2.0"
+                id:
+                  type: [string, integer, 'null']
+                  example: "mcp-req-1"
+                method:
+                  type: string
+                  example: "tools/call"
+                params:
+                  type: object
+      responses:
+        '200':
+          description: JSON-RPC 2.0 result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jsonrpc:
+                    type: string
+                    example: "2.0"
+                  id:
+                    type: [string, integer, 'null']
+                  result:
+                    type: object
+        '400':
+          description: Invalid JSON-RPC request
+        '401':
+          description: Unauthorized
+        '404':
+          description: Unknown method or tool
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Invalid request payload
+            details:
+              type: object
+            requestId:
+              type: string
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: healthy
+        ready:
+          type: boolean
+          example: true
+        version:
+          type: string
+          example: v1
+        timestamp:
+          type: string
+          format: date-time
+        services:
+          type: object
+          properties:
+            database:
+              type: object
+              properties:
+                status:
+                  type: string
+                  example: connected
+                latencyMs:
+                  type: number
+                  example: 12
+                pgvector:
+                  type: string
+                  example: ready (v0.8.0)
+            llm:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  example: gemini
+                model:
+                  type: string
+                  example: gemini-3.5-flash-lite
+            embeddings:
+              type: object
+              properties:
+                provider:
+                  type: string
+                  example: gemini
+                model:
+                  type: string
+                  example: gemini-embedding-001
+                dimensions:
+                  type: integer
+                  example: 1536
+            agent:
+              type: object
+              properties:
+                status:
+                  type: string
+                  example: ready
+                toolsCount:
+                  type: integer
+                  example: 5
+                tools:
+                  type: array
+                  items:
+                    type: string
+                  example: ["search_conversation_history", "get_user_context", "manage_memory", "list_sessions", "calculate"]
+
+    SignupRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: user@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: SecurePassword123!
+        displayName:
+          type: string
+          example: Jane Developer
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: user@example.com
+        password:
+          type: string
+          format: password
+          example: SecurePassword123!
+
+    AuthResponse:
+      type: object
+      properties:
+        user:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            email:
+              type: string
+              format: email
+            displayName:
+              type: string
+        accessToken:
+          type: string
+        sessionToken:
+          type: string
+
+    UserProfileResponse:
+      type: object
+      properties:
+        user:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            email:
+              type: string
+            display_name:
+              type: string
+              nullable: true
+            avatar_url:
+              type: string
+              nullable: true
+            created_at:
+              type: string
+              format: date-time
+
+    Session:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        status:
+          type: string
+          enum: [active, archived]
+        summary:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Message:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [user, assistant, system]
+        content:
+          type: string
+        status:
+          type: string
+        provider:
+          type: string
+          nullable: true
+        model:
+          type: string
+          nullable: true
+        client_turn_id:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+
+    ChatRequest:
+      type: object
+      required: [sessionId, message]
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        clientTurnId:
+          type: string
+          description: Client idempotency key (1-128 chars). Protects against network duplicate billing. Defaults to an auto-generated RFC4122 v4 UUID if omitted.
+          example: turn-001
+        message:
+          type: string
+          example: How do I configure pgvector HNSW indexes?
+
+    ChatTurnResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        userMessage:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            role:
+              type: string
+              example: user
+            content:
+              type: string
+            createdAt:
+              type: string
+              format: date-time
+        assistantMessage:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            role:
+              type: string
+              example: assistant
+            content:
+              type: string
+            status:
+              type: string
+              example: completed
+            provider:
+              type: string
+            model:
+              type: string
+            createdAt:
+              type: string
+              format: date-time
+        usage:
+          type: object
+          properties:
+            inputTokens:
+              type: integer
+            outputTokens:
+              type: integer
+            totalTokens:
+              type: integer
+            latencyMs:
+              type: number
+        agent:
+          type: object
+          description: Agentic execution traces and tool invocation details
+          properties:
+            steps:
+              type: array
+              items:
+                type: object
+                properties:
+                  thought:
+                    type: string
+                  action:
+                    type: string
+                  actionInput:
+                    type: object
+                  observation:
+                    type: string
+                  status:
+                    type: string
+                    enum: [success, failed, rejected, timeout]
+                  durationMs:
+                    type: number
+            toolsUsed:
+              type: array
+              items:
+                type: string
+
+    ContextResponse:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            type: object
+            properties:
+              role:
+                type: string
+              content:
+                type: string
+        diagnostics:
+          type: object
+
+    HistoryExcerpt:
+      type: object
+      properties:
+        messageId:
+          type: string
+        sessionId:
+          type: string
+          format: uuid
+        sessionTitle:
+          type: string
+        role:
+          type: string
+        content:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    Memory:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          nullable: true
+        category:
+          type: string
+          enum: [global, contextual]
+        content:
+          type: string
+        status:
+          type: string
+          enum: [active, superseded, deleted]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateMemoryRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          example: Prefers TypeScript and Next.js 15
+        category:
+          type: string
+          enum: [global, contextual]
+          default: global
+        key:
+          type: string
+          nullable: true
+          example: pref_frontend_stack
+        supersede:
+          type: boolean
+          default: false
