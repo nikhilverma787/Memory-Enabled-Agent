@@ -202,10 +202,41 @@ export class NoneEmbeddingProvider implements EmbeddingService {
   }
 }
 
+export function validateEmbeddingConfiguration(options?: {
+  nodeEnv?: string;
+  provider?: string;
+  apiKey?: string;
+}): { valid: boolean; provider: string; warning?: string } {
+  const isProduction = (options?.nodeEnv ?? process.env.NODE_ENV) === "production";
+  const provider = options?.provider ?? process.env.EMBEDDING_PROVIDER ?? "none";
+  const apiKey = options?.apiKey ?? process.env.EMBEDDING_API_KEY ?? process.env.LLM_API_KEY;
+
+  if (isProduction) {
+    if (provider === "mock") {
+      const warning = "CRITICAL CONFIGURATION WARNING: 'mock' embedding provider is active in production environment. Real semantic vector search is disabled.";
+      console.warn(warning);
+      return { valid: false, provider, warning };
+    }
+    if (provider === "none") {
+      const warning = "CRITICAL CONFIGURATION WARNING: 'none' embedding provider is active in production environment. Vector search will fallback exclusively to keyword matching.";
+      console.warn(warning);
+      return { valid: false, provider, warning };
+    }
+    if (provider === "openai" && !apiKey) {
+      const warning = "CONFIGURATION ERROR: 'openai' embedding provider selected in production but no API key configured. Vector search will be unavailable.";
+      console.error(warning);
+      return { valid: false, provider, warning };
+    }
+  }
+
+  return { valid: true, provider };
+}
+
 let activeEmbeddingService: EmbeddingService | null = null;
 
 export function getEmbeddingService(): EmbeddingService {
   if (!activeEmbeddingService) {
+    validateEmbeddingConfiguration();
     const env = getEnv();
     if (env.EMBEDDING_PROVIDER === "openai") {
       activeEmbeddingService = new OpenAIEmbeddingProvider();

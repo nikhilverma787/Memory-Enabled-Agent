@@ -21,7 +21,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.apiKey = config.apiKey || process.env.LLM_API_KEY || "";
     this.baseUrl = (config.baseUrl || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
     this.defaultModel = config.defaultModel || process.env.LLM_MODEL || "gpt-4o-mini";
-    this.timeoutMs = config.timeoutMs || 30000;
+    this.timeoutMs = config.timeoutMs || parseInt(process.env.LLM_TIMEOUT_MS || "60000", 10);
   }
 
   async generate(input: GenerateInput): Promise<GenerateResult> {

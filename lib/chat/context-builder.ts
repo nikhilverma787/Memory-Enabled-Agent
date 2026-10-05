@@ -100,9 +100,11 @@ export async function buildConversationContext(input: BuildContextInput): Promis
         retrievedSessionIds.push(h.sessionId);
       }
     }
-    historicalStrings = historical.map(
-      (h) => `[Session "${h.sessionTitle}" - ${h.role}]: ${h.content}`
-    );
+    historicalStrings = historical.map((h) => {
+      const cleanContent =
+        h.content.length > 1200 ? `${h.content.slice(0, 1200)}... [excerpt truncated]` : h.content;
+      return `[Session "${h.sessionTitle}" - ${h.role}]: ${cleanContent}`;
+    });
   } catch (err) {
     console.error("Warning: Failed to retrieve cross-session history for context:", err);
     historicalStrings = [];

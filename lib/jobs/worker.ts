@@ -1,13 +1,13 @@
 import {
-  fetchPendingJobs,
-  markJobProcessing,
+  fetchAndLockJobs,
   markJobCompleted,
   markJobFailed,
+  recoverStaleJobs,
   BackgroundJob,
 } from "./queue";
 import { query } from "@/lib/db/client";
 import { getEmbeddingService } from "@/lib/retrieval/embeddings";
-import { createMemoryForUser } from "@/lib/db/queries/memories";
+import { extractAndSaveMemoriesInline } from "@/lib/agent/memory-extractor";
 import { logger } from "@/lib/observability/logger";
 
 export interface ProcessResult {
@@ -79,50 +79,13 @@ export class BackgroundWorker {
           throw new Error("Missing userMessage in memory_extraction payload");
         }
 
-        // Rule-based heuristic extraction for explicit user preferences and constraints
-        const userText = payload.userMessage;
-        const preferencePatterns = [
-          /(?:i prefer|my preference is|always use|prefer)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
-          /(?:i work with|i am using|my stack is|i code in)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
-          /(?:remember that|note that|keep in mind)\s+([a-zA-Z0-9_.\-#+ ,]+)/i,
-        ];
-
-        for (const pattern of preferencePatterns) {
-          const match = userText.match(pattern);
-          if (match && match[1]) {
-            const extractedSnippet = match[1].trim();
-            if (extractedSnippet.length > 3 && extractedSnippet.length < 120) {
-              const memoryContent = `User preference: ${extractedSnippet}`;
-              const key = `pref_${extractedSnippet.toLowerCase().replace(/[^a-z0-9]/g, "_").slice(0, 30)}`;
-
-              try {
-                const mem = await createMemoryForUser(job.user_id, memoryContent, {
-                  category: "global",
-                  key,
-                  sourceSessionId: payload.sessionId,
-                });
-
-                // Generate vector embedding for the newly created memory
-                const embeddingService = getEmbeddingService();
-                const vector = await embeddingService.generateEmbedding(memoryContent);
-                if (vector) {
-                  const vectorStr = `[${vector.join(",")}]`;
-                  await query(
-                    `UPDATE public.memories SET embedding = $2, embedding_vec = $3::vector WHERE id = $1`,
-                    [mem.id, vector, vectorStr]
-                  );
-                }
-              } catch (err: unknown) {
-                // If unique key or duplicate content already exists, safely ignore duplicate
-                if (err instanceof Error && "code" in err && (err as { code: string }).code === "23505") {
-                  logger.debug("Memory already exists, skipping duplicate insertion", { key });
-                } else {
-                  throw err;
-                }
-              }
-            }
-          }
-        }
+        // Authoritative background memory extraction using the canonical extractor
+        await extractAndSaveMemoriesInline({
+          userId: job.user_id,
+          sessionId: payload.sessionId,
+          userMessage: payload.userMessage,
+          assistantMessage: payload.assistantMessage,
+        });
         break;
       }
 
@@ -148,12 +111,15 @@ export class BackgroundWorker {
     let failed = 0;
 
     try {
-      const jobs = await fetchPendingJobs(batchSize);
+      // 1. Recover any stale abandoned jobs from crashed workers
+      await recoverStaleJobs(5).catch((err) => {
+        logger.warn("Non-fatal stale job recovery warning", { error: String(err) });
+      });
+
+      // 2. Atomically acquire and lock pending jobs using FOR UPDATE SKIP LOCKED
+      const jobs = await fetchAndLockJobs(batchSize);
 
       for (const job of jobs) {
-        const locked = await markJobProcessing(job.id);
-        if (!locked) continue;
-
         processed++;
         try {
           await this.processJob(job);

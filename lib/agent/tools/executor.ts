@@ -62,7 +62,22 @@ export class ToolExecutor {
     }
 
     // 3. Schema & Required Fields Validation
-    if (tool.inputSchema.required) {
+    if (tool.validationSchema) {
+      const parsed = tool.validationSchema.safeParse(args);
+      if (!parsed.success) {
+        const durationMs = Date.now() - start;
+        const errorMsg = parsed.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`).join(", ");
+        const result: ToolExecutionResult = {
+          toolName,
+          status: "rejected",
+          args,
+          error: `Argument validation failed: ${errorMsg}`,
+          durationMs,
+        };
+        await this.recordAudit(context, result);
+        return result;
+      }
+    } else if (tool.inputSchema.required) {
       for (const reqField of tool.inputSchema.required) {
         if (args[reqField] === undefined || args[reqField] === null || args[reqField] === "") {
           const durationMs = Date.now() - start;
@@ -136,15 +151,25 @@ export class ToolExecutor {
     context: ToolExecutionContext,
     result: ToolExecutionResult
   ): Promise<void> {
+    const validUserId = context.userId && context.userId.trim() !== "" ? context.userId.trim() : null;
+    if (!validUserId) {
+      // tool_executions table requires non-null user_id foreign key
+      return;
+    }
+
     try {
       await query(
         `INSERT INTO public.tool_executions (
            user_id, session_id, client_turn_id, message_id,
            tool_name, arguments, result, status, error_message, duration_ms
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         VALUES (
+           $1,
+           (SELECT id FROM public.sessions WHERE id = $2 AND user_id = $1),
+           $3, $4, $5, $6, $7, $8, $9, $10
+         )`,
         [
-          context.userId,
+          validUserId,
           context.sessionId || null,
           context.clientTurnId || null,
           context.messageId || null,

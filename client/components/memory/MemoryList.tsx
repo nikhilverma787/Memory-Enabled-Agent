@@ -161,7 +161,7 @@ export const MemoryList: FC<MemoryListProps> = ({
                         </>
                       )}
                     </span>
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-[11px] text-zinc-500" suppressHydrationWarning>
                       Added on {new Date(mem.created_at).toLocaleDateString()}
                     </span>
                   </div>

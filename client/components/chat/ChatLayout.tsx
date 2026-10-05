@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, type FC, type ReactNode } from "react
 import { usePathname } from "next/navigation";
 import { SessionSidebar } from "./SessionSidebar";
 import type { Session } from "@/lib/db/queries/sessions";
+import { apiClient } from "@/client/services/api-client";
 import { Menu } from "lucide-react";
 
 export interface ChatLayoutProps {
@@ -19,19 +20,17 @@ export const ChatLayout: FC<ChatLayoutProps> = ({ children, activeSessionId }) =
 
   const fetchUserAndSessions = useCallback(async () => {
     try {
-      const [userRes, sessionsRes] = await Promise.all([
-        fetch("/api/v1/auth/me"),
-        fetch("/api/v1/sessions"),
+      const [userData, sessionsData] = await Promise.all([
+        apiClient.getMe().catch(() => null),
+        apiClient.listSessions().catch(() => null),
       ]);
 
-      if (userRes.ok) {
-        const userData = await userRes.json();
-        setUserEmail(userData.user?.email || "");
+      if (userData?.user) {
+        setUserEmail(userData.user.email || "");
       }
 
-      if (sessionsRes.ok) {
-        const sessionsData = await sessionsRes.json();
-        setSessions(sessionsData.sessions || []);
+      if (sessionsData?.sessions) {
+        setSessions(sessionsData.sessions as unknown as Session[]);
       }
     } catch (err) {
       console.error("Failed to load layout data:", err);

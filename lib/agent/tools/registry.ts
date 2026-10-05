@@ -1,4 +1,5 @@
 import { ToolDefinition, ToolExecutionContext } from "../types";
+import { GMAIL_TOOLS } from "@/lib/modules/mcp/gmail-tools";
 
 export class ToolRegistry {
   private tools = new Map<string, ToolDefinition>();
@@ -242,6 +243,75 @@ export class ToolRegistry {
         }
       },
     });
+
+    // 6. Active Memory Retrieval Tool
+    this.register({
+      name: "retrieve_memories",
+      description: "Search and retrieve active long-term memories, user preferences, and project settings relevant to a topic.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Query or topic to retrieve relevant memories for (e.g. 'database preferences' or 'project alpha').",
+          },
+          limit: {
+            type: "number",
+            description: "Maximum number of memories to return (default: 5).",
+          },
+        },
+        required: ["query"],
+      },
+      handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
+        const query = String(args.query || "").trim();
+        const limit = typeof args.limit === "number" ? Math.min(args.limit, 10) : 5;
+
+        const { searchUserMemories, retrieveRelevantMemoriesForContext } = await import("@/lib/db/queries/memories");
+        let memories = await searchUserMemories(ctx.userId, query, limit);
+        if (memories.length === 0) {
+          memories = await retrieveRelevantMemoriesForContext(ctx.userId, query, {
+            maxGlobal: limit,
+            maxContextual: limit,
+          });
+        }
+
+        // Project isolation guard: if query targets a specific distinct term (e.g. "Alpha", "Beta"), filter matching distinct items
+        const queryWords = query.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+        const specificTerms = queryWords.filter((w) => !["project", "using", "uses", "with", "from", "that"].includes(w));
+        if (specificTerms.length > 0) {
+          const refined = memories.filter((m) =>
+            specificTerms.some((term) => m.content.toLowerCase().includes(term) || (m.key && m.key.toLowerCase().includes(term)))
+          );
+          if (refined.length > 0) {
+            memories = refined;
+          }
+        }
+
+        return {
+          count: memories.length,
+          memories: memories.map((m) => ({
+            id: m.id,
+            key: m.key,
+            category: m.category,
+            content: m.content,
+            confidence: m.confidence,
+          })),
+        };
+      },
+    });
+
+    // 7. Register Gmail MCP Tools if enabled by feature flag or environment
+    if (process.env.GMAIL_MCP_ENABLED === "true" || process.env.ENABLE_GMAIL_TOOLS === "true") {
+      this.registerGmailTools();
+    }
+  }
+
+  public registerGmailTools(): void {
+    for (const tool of GMAIL_TOOLS) {
+      if (!this.tools.has(tool.name)) {
+        this.register(tool);
+      }
+    }
   }
 }
 

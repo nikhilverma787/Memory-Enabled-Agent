@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Input } from "@/client/components/ui/Input";
 import { Button } from "@/client/components/ui/Button";
+import { apiClient } from "@/client/services/api-client";
 import { Sparkles } from "lucide-react";
 
 export function SignupPageView() {
@@ -21,20 +22,11 @@ export function SignupPageView() {
     setIsLoading(true);
 
     try {
-      const res = await fetch("/api/v1/auth/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email,
-          password,
-          displayName: displayName.trim() || undefined,
-        }),
+      await apiClient.signup({
+        email,
+        password,
+        displayName: displayName.trim() || undefined,
       });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Registration failed");
-      }
 
       router.push("/chat");
     } catch (err: unknown) {

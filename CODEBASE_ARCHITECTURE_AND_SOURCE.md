@@ -28,18 +28,24 @@
 ## Repository Architecture & Directory Tree
 
 ```text
+AGENTIC_PATTERNS_ARCHITECTURE.md
 app
 app/api
 app/api/v1
+app/api/v1/actions
 app/api/v1/auth
 app/api/v1/chat
+app/api/v1/gmail
 app/api/v1/health
 app/api/v1/history
+app/api/v1/integrations
 app/api/v1/mcp
 app/api/v1/memories
 app/api/v1/sessions
 client
 client/app
+client/app/api
+client/app/api/v1
 client/app/chat
 client/app/chat/layout.tsx
 client/app/chat/page.tsx
@@ -94,6 +100,7 @@ client/views/MemorySettingsPageView.tsx
 client/views/ResetPasswordPageView.tsx
 client/views/SignupPageView.tsx
 CODEBASE_ARCHITECTURE_AND_SOURCE.md
+DEMO_PRESENTATION_AND_AGENT_FLOW_GUIDE.md
 docs
 docs/API_DOCUMENTATION.md
 docs/API.md
@@ -101,9 +108,20 @@ docs/ARCHITECTURE.md
 docs/DATABASE.md
 docs/openapi.yaml
 eslint.config.mjs
+FINAL_LANGGRAPH_AGENT_ENGINEERING_REPORT.md
 lib
 lib/agent
+lib/agent/approval
+lib/agent/approval/approval-service.ts
+lib/agent/decision.ts
+lib/agent/graph
+lib/agent/graph/builder.ts
+lib/agent/graph/checkpoint.ts
+lib/agent/graph/nodes
+lib/agent/graph/state.ts
+lib/agent/memory-extractor.ts
 lib/agent/runtime.ts
+lib/agent/state.ts
 lib/agent/tools
 lib/agent/tools/executor.ts
 lib/agent/tools/registry.ts
@@ -132,6 +150,11 @@ lib/db/queries/memories.ts
 lib/db/queries/messages.ts
 lib/db/queries/sessions.ts
 lib/env.ts
+lib/integrations
+lib/integrations/gmail
+lib/integrations/gmail/gmail-oauth.ts
+lib/integrations/gmail/gmail-service.ts
+lib/integrations/gmail/gmail-types.ts
 lib/jobs
 lib/jobs/queue.ts
 lib/jobs/worker.ts
@@ -153,6 +176,7 @@ lib/modules/chat/chat.service.ts
 lib/modules/history
 lib/modules/history/history.service.ts
 lib/modules/mcp
+lib/modules/mcp/gmail-tools.ts
 lib/modules/mcp/mcp-client.ts
 lib/modules/mcp/mcp-server.ts
 lib/modules/mcp/mcp-tools.ts
@@ -166,6 +190,7 @@ lib/retrieval
 lib/retrieval/embeddings.ts
 lib/retrieval/history-search.ts
 lib/security
+lib/security/encryption.ts
 lib/security/rate-limiter.ts
 lib/validation
 lib/validation/auth.ts
@@ -184,6 +209,7 @@ postcss.config.mjs
 postman
 postman/Conversation_AI.postman_collection.json
 postman/Conversation_AI.postman_environment.json
+PROJECT_OVERVIEW_AND_DEMONSTRATION_GUIDE.md
 README.md
 scripts
 scripts/console.ts
@@ -201,6 +227,8 @@ supabase/migrations/004_messages.sql
 supabase/migrations/005_conversation_turns.sql
 supabase/migrations/006_memories.sql
 supabase/migrations/007_agent_tools_and_memory.sql
+supabase/migrations/008_agent_checkpoints.sql
+supabase/migrations/009_gmail_integration_and_approvals.sql
 SYSTEM_ARCHITECTURE_AND_RETRIEVAL_GUIDE.md
 SYSTEM_ARCHITECTURE_AND_RETRIEVAL_GUIDE.pdf
 tailwind.config.ts
@@ -209,11 +237,15 @@ tests
 tests/e2e
 tests/e2e/chat.spec.ts
 tests/integration
+tests/integration/agent-evaluation.test.ts
+tests/integration/agentic-behavior.test.ts
 tests/integration/agent-runtime.test.ts
 tests/integration/api-advanced-features.test.ts
 tests/integration/api-v1.test.ts
 tests/integration/chat-orchestrator.test.ts
+tests/integration/gmail-mcp.test.ts
 tests/integration/inline-indexing-and-resilience.test.ts
+tests/integration/langgraph-verification.test.ts
 tests/integration/llm-payload-and-retrieval.test.ts
 tests/integration/memories.test.ts
 tests/integration/memory-concurrency.test.ts
@@ -252,7 +284,7 @@ The application is structured as a **Modular Monolith**:
 
 ### `package.json`
 
-*Path:* `package.json` | *Lines:* 60
+*Path:* `package.json` | *Lines:* 62
 
 ```json
 {
@@ -280,6 +312,8 @@ The application is structured as a **Modular Monolith**:
     "export:codebase": "tsx scripts/generate-codebase-export.ts"
   },
   "dependencies": {
+    "@langchain/core": "^1.3.4",
+    "@langchain/langgraph": "^1.6.1",
     "@supabase/ssr": "^0.5.2",
     "@supabase/supabase-js": "^2.49.1",
     "clsx": "^2.1.1",
@@ -421,7 +455,7 @@ export default config;
 
 ### `eslint.config.mjs`
 
-*Path:* `eslint.config.mjs` | *Lines:* 36
+*Path:* `eslint.config.mjs` | *Lines:* 38
 
 ```javascript
 import { dirname } from "path";
@@ -439,7 +473,9 @@ const eslintConfig = [
   {
     ignores: [
       ".next/**",
+      "client/.next/**",
       "node_modules/**",
+      "client/node_modules/**",
       "dist/**",
       "coverage/**",
       "test-results/**",
@@ -662,23 +698,13 @@ export const config = {
 
 ### `client/next.config.ts`
 
-*Path:* `client/next.config.ts` | *Lines:* 18
+*Path:* `client/next.config.ts` | *Lines:* 8
 
 ```typescript
 import type { NextConfig } from "next";
 
-const backendUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000";
-
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  async rewrites() {
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: `${backendUrl}/api/v1/:path*`,
-      },
-    ];
-  },
 };
 
 export default nextConfig;
@@ -3744,7 +3770,7 @@ export const logger = new StructuredLogger("core");
 
 ### `lib/env.ts`
 
-*Path:* `lib/env.ts` | *Lines:* 41
+*Path:* `lib/env.ts` | *Lines:* 50
 
 ```typescript
 import { z } from "zod";
@@ -3770,6 +3796,15 @@ const envSchema = z.object({
   EMBEDDING_BASE_URL: z.string().optional().default(""),
   EMBEDDING_MODEL: z.string().default("text-embedding-3-small"),
   EMBEDDING_DIMENSIONS: z.coerce.number().default(1536),
+  GMAIL_MCP_ENABLED: z
+    .string()
+    .transform((val) => val === "true")
+    .optional()
+    .default("false"),
+  GOOGLE_CLIENT_ID: z.string().optional().default(""),
+  GOOGLE_CLIENT_SECRET: z.string().optional().default(""),
+  GOOGLE_REDIRECT_URI: z.string().optional().default("http://localhost:3000/api/v1/integrations/gmail/callback"),
+  ENCRYPTION_SECRET: z.string().optional().default(""),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -5514,7 +5549,7 @@ export function getLLMRouter(): LLMRouter {
 
 ### `lib/llm/providers/mock.ts`
 
-*Path:* `lib/llm/providers/mock.ts` | *Lines:* 115
+*Path:* `lib/llm/providers/mock.ts` | *Lines:* 131
 
 ```typescript
 import { LLMProvider, GenerateInput, GenerateResult } from "../types";
@@ -5526,6 +5561,15 @@ export interface MockProviderOptions {
   simulateLatencyMs?: number;
   failWithCode?: ProviderErrorCode;
   failUntilAttempt?: number;
+  customHandler?: (input: GenerateInput, attempt: number) => Promise<GenerateResult | null> | GenerateResult | null;
+  toolCalls?: Array<{
+    id: string;
+    type: "function";
+    function: {
+      name: string;
+      arguments: string;
+    };
+  }>;
 }
 
 export class MockLLMProvider implements LLMProvider {
@@ -5567,6 +5611,13 @@ export class MockLLMProvider implements LLMProvider {
           this.options.failWithCode === "TIMEOUT" || this.options.failWithCode === "RATE_LIMIT" || this.options.failWithCode === "SERVER_ERROR",
           500
         );
+      }
+    }
+
+    if (this.options.customHandler) {
+      const customRes = await this.options.customHandler(input, this.attemptCount);
+      if (customRes) {
+        return customRes;
       }
     }
 
@@ -5663,7 +5714,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     this.apiKey = config.apiKey || process.env.LLM_API_KEY || "";
     this.baseUrl = (config.baseUrl || process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
     this.defaultModel = config.defaultModel || process.env.LLM_MODEL || "gpt-4o-mini";
-    this.timeoutMs = config.timeoutMs || 30000;
+    this.timeoutMs = config.timeoutMs || parseInt(process.env.LLM_TIMEOUT_MS || "60000", 10);
   }
 
   async generate(input: GenerateInput): Promise<GenerateResult> {
@@ -5933,7 +5984,7 @@ export function enforceTokenBudget(
 
 ### `lib/chat/context-builder.ts`
 
-*Path:* `lib/chat/context-builder.ts` | *Lines:* 207
+*Path:* `lib/chat/context-builder.ts` | *Lines:* 209
 
 ```typescript
 import { ChatMessage } from "@/lib/llm/types";
@@ -6038,9 +6089,11 @@ export async function buildConversationContext(input: BuildContextInput): Promis
         retrievedSessionIds.push(h.sessionId);
       }
     }
-    historicalStrings = historical.map(
-      (h) => `[Session "${h.sessionTitle}" - ${h.role}]: ${h.content}`
-    );
+    historicalStrings = historical.map((h) => {
+      const cleanContent =
+        h.content.length > 1200 ? `${h.content.slice(0, 1200)}... [excerpt truncated]` : h.content;
+      return `[Session "${h.sessionTitle}" - ${h.role}]: ${cleanContent}`;
+    });
   } catch (err) {
     console.error("Warning: Failed to retrieve cross-session history for context:", err);
     historicalStrings = [];
@@ -6148,7 +6201,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
 
 ### `lib/chat/orchestrator.ts`
 
-*Path:* `lib/chat/orchestrator.ts` | *Lines:* 224
+*Path:* `lib/chat/orchestrator.ts` | *Lines:* 231
 
 ```typescript
 import { assertSessionOwnership } from "@/lib/auth/permissions";
@@ -6165,7 +6218,6 @@ import { getAgentRuntime } from "@/lib/agent/runtime";
 import { AgentStep } from "@/lib/agent/types";
 import { TokenUsage } from "@/lib/llm/types";
 import { enqueueBackgroundJob } from "@/lib/jobs/queue";
-import { triggerAsyncWorker } from "@/lib/jobs/worker";
 import { getEnv } from "@/lib/env";
 
 export interface ExecuteChatTurnInput {
@@ -6322,7 +6374,16 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     assistantContent: assistantMessageRecord.content,
   });
 
-  // 8. Enqueue background asynchronous task for memory extraction (non-blocking)
+  // 8. Extract durable facts and handle memory updates inline (safe, non-blocking)
+  const { extractAndSaveMemoriesInline } = await import("@/lib/agent/memory-extractor");
+  await extractAndSaveMemoriesInline({
+    userId,
+    sessionId,
+    userMessage: userMessageRecord.content,
+    assistantMessage: assistantMessageRecord.content,
+  });
+
+  // 9. Enqueue background task for queue compatibility (non-blocking)
   enqueueBackgroundJob(userId, "memory_extraction", {
     sessionId,
     userMessage: userMessageRecord.content,
@@ -6330,9 +6391,8 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
   }).catch(() => {
     // Non-fatal if enqueueing background task encounters error
   });
-  triggerAsyncWorker();
 
-  // 9. Auto-generate title if session is still "New chat"
+  // 10. Auto-generate title if session is still "New chat"
   if (currentSession && currentSession.title === "New chat") {
     const rawTitle = message.slice(0, 40).replace(/[\r\n]+/g, " ").trim();
     const cleanTitle =
@@ -8141,7 +8201,7 @@ export async function markJobFailed(
 
 ### `lib/jobs/worker.ts`
 
-*Path:* `lib/jobs/worker.ts` | *Lines:* 193
+*Path:* `lib/jobs/worker.ts` | *Lines:* 200
 
 ```typescript
 import {
@@ -8248,15 +8308,22 @@ export class BackgroundWorker {
                   sourceSessionId: payload.sessionId,
                 });
 
-                // Generate vector embedding for the newly created memory
-                const embeddingService = getEmbeddingService();
-                const vector = await embeddingService.generateEmbedding(memoryContent);
-                if (vector) {
-                  const vectorStr = `[${vector.join(",")}]`;
-                  await query(
-                    `UPDATE public.memories SET embedding = $2, embedding_vec = $3::vector WHERE id = $1`,
-                    [mem.id, vector, vectorStr]
-                  );
+                // Generate vector embedding for the newly created memory safely
+                try {
+                  const embeddingService = getEmbeddingService();
+                  const vector = await embeddingService.generateEmbedding(memoryContent);
+                  if (vector) {
+                    const vectorStr = `[${vector.join(",")}]`;
+                    await query(
+                      `UPDATE public.memories SET embedding = $2, embedding_vec = $3::vector WHERE id = $1`,
+                      [mem.id, vector, vectorStr]
+                    );
+                  }
+                } catch (embedErr) {
+                  logger.warn("Memory embedding generation encountered non-critical error, preserved text-only", {
+                    memoryId: mem.id,
+                    error: String(embedErr),
+                  });
                 }
               } catch (err: unknown) {
                 // If unique key or duplicate content already exists, safely ignore duplicate
@@ -8345,10 +8412,11 @@ export function triggerAsyncWorker(): void {
 
 ### `lib/agent/types.ts`
 
-*Path:* `lib/agent/types.ts` | *Lines:* 57
+*Path:* `lib/agent/types.ts` | *Lines:* 97
 
 ```typescript
 import { TokenUsage } from "@/lib/llm/types";
+import { z } from "zod";
 
 export interface ToolExecutionContext {
   userId: string;
@@ -8366,7 +8434,9 @@ export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unkno
     properties: Record<string, unknown>;
     required?: string[];
   };
+  validationSchema?: z.ZodType<TArgs>;
   requiresAuth?: boolean;
+  isReadOnly?: boolean;
   handler: (context: ToolExecutionContext, args: TArgs) => Promise<TResult>;
 }
 
@@ -8379,41 +8449,79 @@ export interface ToolExecutionResult {
   durationMs: number;
 }
 
+export interface AgentToolCall {
+  id?: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  result?: ToolExecutionResult;
+}
+
 export interface AgentStep {
   step: number;
-  thought: string;
+  thought?: string;
   toolCall?: {
     name: string;
     arguments: Record<string, unknown>;
   };
   toolResult?: ToolExecutionResult;
+  toolCalls?: AgentToolCall[];
+}
+
+export type AgentDecisionType = "response" | "tool_call" | "clarification";
+
+export interface AgentDecision {
+  type: AgentDecisionType;
+  thought?: string;
+  response?: string;
+  toolCalls?: Array<{
+    id?: string;
+    name: string;
+    arguments: Record<string, unknown>;
+  }>;
+  clarificationQuestion?: string;
+}
+
+export interface AgentExecutionState {
+  objective: string;
+  constraints: string[];
+  steps: AgentStep[];
+  toolsUsed: string[];
+  completedActions: string[];
+  observations: Array<{ toolName: string; result: unknown; isError?: boolean }>;
+  status: "in_progress" | "completed" | "needs_clarification" | "needs_approval" | "max_steps" | "timeout" | "error";
+  remainingWork?: string;
 }
 
 export interface AgentConfig {
   maxSteps?: number;
+  maxToolExecutions?: number;
   timeoutMs?: number;
   maxTokens?: number;
   enableLoopDetection?: boolean;
+  maxConsecutiveIdenticalCalls?: number;
 }
 
 export interface AgentExecutionResult {
   content: string;
   steps: AgentStep[];
   toolsUsed: string[];
-  finishReason: "stop" | "max_steps" | "timeout" | "error";
+  finishReason: "stop" | "max_steps" | "timeout" | "error" | "clarification";
   usage: TokenUsage;
   latencyMs: number;
+  state?: AgentExecutionState;
 }
+
 ```
 
 ---
 
 ### `lib/agent/tools/registry.ts`
 
-*Path:* `lib/agent/tools/registry.ts` | *Lines:* 256
+*Path:* `lib/agent/tools/registry.ts` | *Lines:* 326
 
 ```typescript
 import { ToolDefinition, ToolExecutionContext } from "../types";
+import { GMAIL_TOOLS } from "@/lib/modules/mcp/gmail-tools";
 
 export class ToolRegistry {
   private tools = new Map<string, ToolDefinition>();
@@ -8657,6 +8765,75 @@ export class ToolRegistry {
         }
       },
     });
+
+    // 6. Active Memory Retrieval Tool
+    this.register({
+      name: "retrieve_memories",
+      description: "Search and retrieve active long-term memories, user preferences, and project settings relevant to a topic.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Query or topic to retrieve relevant memories for (e.g. 'database preferences' or 'project alpha').",
+          },
+          limit: {
+            type: "number",
+            description: "Maximum number of memories to return (default: 5).",
+          },
+        },
+        required: ["query"],
+      },
+      handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
+        const query = String(args.query || "").trim();
+        const limit = typeof args.limit === "number" ? Math.min(args.limit, 10) : 5;
+
+        const { searchUserMemories, retrieveRelevantMemoriesForContext } = await import("@/lib/db/queries/memories");
+        let memories = await searchUserMemories(ctx.userId, query, limit);
+        if (memories.length === 0) {
+          memories = await retrieveRelevantMemoriesForContext(ctx.userId, query, {
+            maxGlobal: limit,
+            maxContextual: limit,
+          });
+        }
+
+        // Project isolation guard: if query targets a specific distinct term (e.g. "Alpha", "Beta"), filter matching distinct items
+        const queryWords = query.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+        const specificTerms = queryWords.filter((w) => !["project", "using", "uses", "with", "from", "that"].includes(w));
+        if (specificTerms.length > 0) {
+          const refined = memories.filter((m) =>
+            specificTerms.some((term) => m.content.toLowerCase().includes(term) || (m.key && m.key.toLowerCase().includes(term)))
+          );
+          if (refined.length > 0) {
+            memories = refined;
+          }
+        }
+
+        return {
+          count: memories.length,
+          memories: memories.map((m) => ({
+            id: m.id,
+            key: m.key,
+            category: m.category,
+            content: m.content,
+            confidence: m.confidence,
+          })),
+        };
+      },
+    });
+
+    // 7. Register Gmail MCP Tools if enabled by feature flag or environment
+    if (process.env.GMAIL_MCP_ENABLED === "true" || process.env.ENABLE_GMAIL_TOOLS === "true") {
+      this.registerGmailTools();
+    }
+  }
+
+  public registerGmailTools(): void {
+    for (const tool of GMAIL_TOOLS) {
+      if (!this.tools.has(tool.name)) {
+        this.register(tool);
+      }
+    }
   }
 }
 
@@ -8674,7 +8851,7 @@ export function getToolRegistry(): ToolRegistry {
 
 ### `lib/agent/tools/executor.ts`
 
-*Path:* `lib/agent/tools/executor.ts` | *Lines:* 174
+*Path:* `lib/agent/tools/executor.ts` | *Lines:* 199
 
 ```typescript
 import { ToolExecutionContext, ToolExecutionResult } from "../types";
@@ -8741,7 +8918,22 @@ export class ToolExecutor {
     }
 
     // 3. Schema & Required Fields Validation
-    if (tool.inputSchema.required) {
+    if (tool.validationSchema) {
+      const parsed = tool.validationSchema.safeParse(args);
+      if (!parsed.success) {
+        const durationMs = Date.now() - start;
+        const errorMsg = parsed.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`).join(", ");
+        const result: ToolExecutionResult = {
+          toolName,
+          status: "rejected",
+          args,
+          error: `Argument validation failed: ${errorMsg}`,
+          durationMs,
+        };
+        await this.recordAudit(context, result);
+        return result;
+      }
+    } else if (tool.inputSchema.required) {
       for (const reqField of tool.inputSchema.required) {
         if (args[reqField] === undefined || args[reqField] === null || args[reqField] === "") {
           const durationMs = Date.now() - start;
@@ -8815,15 +9007,25 @@ export class ToolExecutor {
     context: ToolExecutionContext,
     result: ToolExecutionResult
   ): Promise<void> {
+    const validUserId = context.userId && context.userId.trim() !== "" ? context.userId.trim() : null;
+    if (!validUserId) {
+      // tool_executions table requires non-null user_id foreign key
+      return;
+    }
+
     try {
       await query(
         `INSERT INTO public.tool_executions (
            user_id, session_id, client_turn_id, message_id,
            tool_name, arguments, result, status, error_message, duration_ms
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         VALUES (
+           $1,
+           (SELECT id FROM public.sessions WHERE id = $2 AND user_id = $1),
+           $3, $4, $5, $6, $7, $8, $9, $10
+         )`,
         [
-          context.userId,
+          validUserId,
           context.sessionId || null,
           context.clientTurnId || null,
           context.messageId || null,
@@ -8856,20 +9058,23 @@ export function getToolExecutor(): ToolExecutor {
 
 ### `lib/agent/runtime.ts`
 
-*Path:* `lib/agent/runtime.ts` | *Lines:* 282
+*Path:* `lib/agent/runtime.ts` | *Lines:* 150
 
 ```typescript
 import {
   AgentConfig,
   AgentExecutionResult,
   AgentStep,
-  ToolExecutionContext,
 } from "./types";
 import { ToolRegistry, getToolRegistry } from "./tools/registry";
 import { ToolExecutor, getToolExecutor } from "./tools/executor";
 import { getLLMRouter, LLMRouter } from "@/lib/llm/router";
 import { ChatMessage, TokenUsage } from "@/lib/llm/types";
 import { logger } from "@/lib/observability/logger";
+import { AgentStateTracker } from "./state";
+import { buildAgentGraph } from "./graph/builder";
+import { PostgresCheckpointSaver } from "./graph/checkpoint";
+import { BaseCheckpointSaver } from "@langchain/langgraph";
 
 export interface RunAgentInput {
   userId: string;
@@ -8885,249 +9090,114 @@ export class AgentRuntime {
   private registry: ToolRegistry;
   private executor: ToolExecutor;
   private router: LLMRouter;
+  private checkpointer?: BaseCheckpointSaver;
 
   constructor(
     registry?: ToolRegistry,
     executor?: ToolExecutor,
-    router?: LLMRouter
+    router?: LLMRouter,
+    checkpointer?: BaseCheckpointSaver
   ) {
     this.registry = registry || getToolRegistry();
     this.executor = executor || getToolExecutor();
     this.router = router || getLLMRouter();
+    this.checkpointer = checkpointer;
   }
 
   async run(input: RunAgentInput): Promise<AgentExecutionResult> {
     const start = Date.now();
-    const { userId, sessionId, clientTurnId, contextMessages, config, signal } = input;
+    const { userId, sessionId, clientTurnId, message, contextMessages, config } = input;
 
     const maxSteps = config?.maxSteps ?? 5;
-    const timeoutMs = config?.timeoutMs ?? 30000;
-    const enableLoopDetection = config?.enableLoopDetection ?? true;
+    const maxToolExecutions = config?.maxToolExecutions ?? 10;
+    const timeoutMs = config?.timeoutMs ?? parseInt(process.env.AGENT_TIMEOUT_MS || "60000", 10);
 
-    const steps: AgentStep[] = [];
-    const toolsUsed: string[] = [];
-    const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-
-    // 1. Gather Available Tool Catalog
-    const availableTools = this.registry.listTools();
-    const toolDescriptions = availableTools
-      .map(
-        (t) =>
-          `- ${t.name}: ${t.description}\n  Parameters: ${JSON.stringify(t.inputSchema.properties || {})}`
-      )
-      .join("\n");
-
-    const agentSystemInstruction = `
-You are an intelligent, production-ready AI Assistant equipped with dynamic tools.
-When answering the user, you can use the available tools to retrieve facts, inspect history, or manage memories.
-
-Available Tools:
-${toolDescriptions}
-
-Tool Calling Format:
-If you need to execute a tool, format your response EXACTLY as:
-Thought: <Explain what you need and why you are choosing this tool>
-Action: <tool_name>
-Action Input: <valid JSON object matching tool parameters>
-
-When you have the final answer, or if no tool is required, format your response as:
-Thought: <Explain why you have all necessary information>
-Final Answer: <Your comprehensive response to the user>
-`.trim();
-
-    // 2. Prepare Working Conversation Messages Scratchpad
-    const scratchpadMessages: ChatMessage[] = [...contextMessages];
-
-    // Inject agent instructions into the system message or prepend if needed
-    const existingSystemIdx = scratchpadMessages.findIndex((m) => m.role === "system");
-    if (existingSystemIdx >= 0) {
-      scratchpadMessages[existingSystemIdx] = {
-        role: "system",
-        content: `${scratchpadMessages[existingSystemIdx].content}\n\n${agentSystemInstruction}`,
-      };
-    } else {
-      scratchpadMessages.unshift({
-        role: "system",
-        content: agentSystemInstruction,
-      });
-    }
-
-    let finalContent = "";
-    let finishReason: "stop" | "max_steps" | "timeout" | "error" = "stop";
-
-    const context: ToolExecutionContext = {
+    logger.debug("Executing Agent turn via LangGraph engine", {
       userId,
       sessionId,
       clientTurnId,
-      signal,
-    };
+      maxSteps,
+    });
 
-    // 3. ReAct Multi-Step Execution Loop
-    for (let stepIndex = 1; stepIndex <= maxSteps; stepIndex++) {
-      // Check execution timeout
-      if (Date.now() - start > timeoutMs || signal?.aborted) {
-        finishReason = "timeout";
-        finalContent = finalContent || "Execution timed out while processing your request.";
-        break;
-      }
+    // Checkpointing: PostgreSQL persistence scoped to authenticated user
+    const checkpointer =
+      this.checkpointer || new PostgresCheckpointSaver({ defaultUserId: userId });
 
-      logger.debug("Agent execution iteration", {
-        step: stepIndex,
+    const graph = buildAgentGraph({
+      registry: this.registry,
+      executor: this.executor,
+      router: this.router,
+      checkpointer,
+    });
+
+    const executionId = clientTurnId || `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const thread_id = `${userId}:${sessionId}:${executionId}`;
+    const graphConfig = {
+      configurable: {
+        thread_id,
         userId,
         sessionId,
-      });
+      },
+    };
 
-      // Query LLM Router
-      const response = await this.router.generate({
-        messages: scratchpadMessages,
-        maxOutputTokens: 1500,
-        signal,
-      });
+    const initialState = {
+      userId,
+      sessionId,
+      clientTurnId,
+      objective: message,
+      messages: [...contextMessages],
+      maxSteps,
+      maxToolExecutions,
+      timeoutMs,
+      startTime: start,
+    };
 
-      // Accumulate tokens
-      if (response.usage) {
-        totalUsage.inputTokens = (totalUsage.inputTokens || 0) + (response.usage.inputTokens || 0);
-        totalUsage.outputTokens = (totalUsage.outputTokens || 0) + (response.usage.outputTokens || 0);
-        totalUsage.totalTokens = (totalUsage.totalTokens || 0) + (response.usage.totalTokens || 0);
-      }
-
-      const responseText = response.content.trim();
-
-      // 1. Check for native tool calls or text-based Action:
-      let toolName: string | null = null;
-      let toolArgs: Record<string, unknown> = {};
-      let thought = "Analyzing request...";
-
-      if (response.toolCalls && response.toolCalls.length > 0) {
-        const firstCall = response.toolCalls[0];
-        toolName = firstCall.function.name;
-        try {
-          toolArgs = JSON.parse(firstCall.function.arguments);
-        } catch {
-          toolArgs = {};
-        }
-        thought = responseText || `Executing tool ${toolName}`;
-      } else {
-        // Parse Thought & Action from ReAct text format
-        const actionMatch = responseText.match(/Action:\s*([a-zA-Z0-9_-]+)/i);
-        const actionInputMatch = responseText.match(/Action Input:\s*({[\s\S]*?}|\[[\s\S]*?\]|"[^"]*"|[^\n]+)/i);
-        const finalAnswerMatch = responseText.match(/Final Answer:\s*([\s\S]+)/i);
-
-        // If model provided Final Answer or didn't invoke an Action
-        if (finalAnswerMatch && !actionMatch) {
-          finalContent = finalAnswerMatch[1].trim();
-          finishReason = "stop";
-          break;
-        }
-
-        if (!actionMatch) {
-          // No tool action requested; model gave direct response
-          finalContent = responseText.replace(/Thought:\s*[\s\S]*?(?=(Final Answer:|$))/i, "").trim() || responseText;
-          finishReason = "stop";
-          break;
-        }
-
-        toolName = actionMatch[1].trim();
-        if (actionInputMatch) {
-          const rawInput = actionInputMatch[1].trim();
-          try {
-            toolArgs = JSON.parse(rawInput);
-          } catch {
-            toolArgs = { query: rawInput, input: rawInput };
-          }
-        }
-        thought = responseText.split(/Action:/i)[0]?.replace(/Thought:/i, "").trim() || "Analyzing request...";
-      }
-
-      // Loop Detection: Check if exact same tool & args executed previously
-      if (enableLoopDetection && steps.length > 0) {
-        const lastStep = steps[steps.length - 1];
-        if (
-          lastStep.toolCall?.name === toolName &&
-          JSON.stringify(lastStep.toolCall.arguments) === JSON.stringify(toolArgs)
-        ) {
-          logger.warn("Agent loop detected: identical consecutive tool call", {
-            toolName,
-            stepIndex,
-          });
-          scratchpadMessages.push({
-            role: "assistant",
-            content: responseText,
-          });
-          scratchpadMessages.push({
-            role: "user",
-            content: `Observation: [System Guardrail] You have already executed "${toolName}" with these exact parameters. Do not repeat the same tool call. Formulate your Final Answer based on the information you have.`,
-          });
-          continue;
-        }
-      }
-
-      if (!toolsUsed.includes(toolName)) {
-        toolsUsed.push(toolName);
-      }
-
-      // Execute Tool Safely via ToolExecutor
-      const toolResult = await this.executor.executeTool(
-        toolName,
-        toolArgs,
-        context,
-        Math.min(10000, timeoutMs - (Date.now() - start))
-      );
-
-      const agentStep: AgentStep = {
-        step: stepIndex,
-        thought,
-        toolCall: {
-          name: toolName,
-          arguments: toolArgs,
-        },
-        toolResult,
+    let finalState;
+    try {
+      finalState = await graph.invoke(initialState, graphConfig);
+    } catch (err: unknown) {
+      logger.error("LangGraph execution error", { error: err });
+      const latencyMs = Date.now() - start;
+      const emptyUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      const fallbackTracker = new AgentStateTracker(message);
+      fallbackTracker.status = "error";
+      return {
+        content: "An error occurred while processing your request.",
+        steps: [],
+        toolsUsed: [],
+        finishReason: "error",
+        usage: emptyUsage,
+        latencyMs,
+        state: fallbackTracker,
       };
-      steps.push(agentStep);
-
-      // Feed Tool Result Back to Conversation Scratchpad
-      const observationText =
-        toolResult.status === "success"
-          ? JSON.stringify(toolResult.result)
-          : `Error: ${toolResult.error || "Tool execution failed"}`;
-
-      scratchpadMessages.push({
-        role: "assistant",
-        content: responseText,
-      });
-
-      scratchpadMessages.push({
-        role: "user",
-        content: `Observation: ${observationText}`,
-      });
-
-      // If maximum steps reached on this iteration
-      if (stepIndex === maxSteps) {
-        finishReason = "max_steps";
-        // Final call asking model to summarize
-        scratchpadMessages.push({
-          role: "user",
-          content: "Maximum execution steps reached. Please synthesize your final response now based on all available observations.",
-        });
-
-        const finalGen = await this.router.generate({
-          messages: scratchpadMessages,
-          maxOutputTokens: 1000,
-        });
-        finalContent = finalGen.content.replace(/^Final Answer:\s*/i, "").trim();
-        break;
-      }
     }
 
     const latencyMs = Date.now() - start;
 
+    // Build compatible state tracker for consumers
+    const stateTracker = new AgentStateTracker(message);
+    stateTracker.steps = (finalState.steps as AgentStep[]) || [];
+    stateTracker.toolsUsed = (finalState.toolsUsed as string[]) || [];
+    stateTracker.observations = (finalState.observations as Array<{ toolName: string; result: unknown; isError?: boolean }>) || [];
+    stateTracker.completedActions = (finalState.completedActions as string[]) || [];
+    stateTracker.status = finalState.status || "completed";
+
     return {
-      content: finalContent || "Completed turn.",
-      steps,
-      toolsUsed,
-      finishReason,
-      usage: totalUsage,
+      content: finalState.finalResponse || "Completed turn.",
+      steps: (finalState.steps as AgentStep[]) || [],
+      toolsUsed: (finalState.toolsUsed as string[]) || [],
+      finishReason:
+        finalState.finishReason ||
+        (finalState.status === "needs_clarification"
+          ? "clarification"
+          : finalState.status === "timeout"
+          ? "timeout"
+          : finalState.status === "max_steps"
+          ? "max_steps"
+          : "stop"),
+      usage: finalState.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       latencyMs,
+      state: stateTracker,
     };
   }
 }
@@ -10429,16 +10499,36 @@ export const SessionListItem: FC<SessionListItemProps> = ({
 
 ### `client/components/chat/ChatWindow.tsx`
 
-*Path:* `client/components/chat/ChatWindow.tsx` | *Lines:* 259
+*Path:* `client/components/chat/ChatWindow.tsx` | *Lines:* 329
 
 ```tsx
 "use client";
 
 import { useState, useEffect, useCallback, type FC } from "react";
+import { useRouter } from "next/navigation";
+import { AlertCircle } from "lucide-react";
 import type { Message } from "@/lib/db/queries/messages";
 import { MessageList } from "./MessageList";
 import { MessageComposer } from "./MessageComposer";
 import { Spinner } from "@/client/components/ui/Spinner";
+import { Button } from "@/client/components/ui/Button";
+
+interface ChatResponseData {
+  error?: { message?: string };
+  userMessage: { id: string; content: string; createdAt: string };
+  assistantMessage: {
+    id: string;
+    content: string;
+    provider: string | null;
+    model: string | null;
+    createdAt: string;
+  };
+  usage?: Record<string, unknown>;
+  agent?: {
+    steps?: unknown[];
+    toolsUsed?: string[];
+  };
+}
 
 export interface ChatWindowProps {
   sessionId: string;
@@ -10451,6 +10541,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   initialTitle = "New chat",
   onSessionTitleUpdated,
 }) => {
+  const router = useRouter();
   const [messages, setMessages] = useState<Message[]>([]);
   const [title, setTitle] = useState(initialTitle);
   const [isLoadingMessages, setIsLoadingMessages] = useState(true);
@@ -10459,20 +10550,37 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   const [totalMessages, setTotalMessages] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [isNotFound, setIsNotFound] = useState(false);
 
   // Load message history and session details for this session
   const fetchMessages = useCallback(async () => {
     try {
       setIsLoadingMessages(true);
       setErrorBanner(null);
+      setIsNotFound(false);
+
       const [msgsRes, sessionRes] = await Promise.all([
         fetch(`/api/v1/sessions/${sessionId}/messages?limit=50&offset=0&order=desc`),
         fetch(`/api/v1/sessions/${sessionId}`),
       ]);
 
-      if (!msgsRes.ok) {
-        throw new Error("Failed to load message history");
+      if (msgsRes.status === 401 || sessionRes.status === 401) {
+        if (typeof window !== "undefined") {
+          window.location.href = `/login?from=${encodeURIComponent(window.location.pathname)}`;
+        }
+        return;
       }
+
+      if (msgsRes.status === 404 || sessionRes.status === 404) {
+        setIsNotFound(true);
+        return;
+      }
+
+      if (!msgsRes.ok) {
+        const errorData = await msgsRes.json().catch(() => null);
+        throw new Error(errorData?.error?.message || "Failed to load message history");
+      }
+
       const data = await msgsRes.json();
       const rawMessages: Message[] = data.messages || [];
       // Reverse order=desc to display in chronological order (top to bottom)
@@ -10487,7 +10595,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
         }
       }
     } catch (err: unknown) {
-      console.error(err);
+      console.warn("Could not load message history:", err);
       setErrorBanner("Failed to load conversation history. Please refresh.");
     } finally {
       setIsLoadingMessages(false);
@@ -10556,10 +10664,21 @@ export const ChatWindow: FC<ChatWindowProps> = ({
         }),
       });
 
-      const data = await res.json();
+      let data: ChatResponseData | null = null;
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        data = await res.json();
+      } else {
+        const textErr = await res.text();
+        throw new Error(textErr || `Server returned status ${res.status}`);
+      }
 
       if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to generate AI response");
+        throw new Error(data?.error?.message || "Failed to generate AI response");
+      }
+
+      if (!data || !data.userMessage || !data.assistantMessage) {
+        throw new Error("Invalid response format received from chat service");
       }
 
       // Format persisted messages from API response
@@ -10588,7 +10707,11 @@ export const ChatWindow: FC<ChatWindowProps> = ({
         model: data.assistantMessage.model,
         request_id: null,
         status: "completed",
-        api_metadata: data.usage || {},
+        api_metadata: {
+          ...(data.usage || {}),
+          agentSteps: data.agent?.steps,
+          toolsUsed: data.agent?.toolsUsed,
+        },
         client_turn_id: null,
         parent_message_id: data.userMessage.id,
         embedding_model: null,
@@ -10640,6 +10763,23 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   const handleRetry = (content: string) => {
     handleSendMessage(content);
   };
+
+  if (isNotFound) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-[#212121] p-6 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 mx-auto">
+          <AlertCircle className="w-6 h-6 text-amber-400" />
+        </div>
+        <h2 className="text-base font-medium text-white">Conversation Not Found</h2>
+        <p className="text-xs text-zinc-400 max-w-sm mx-auto">
+          This chat session does not exist, has been deleted, or belongs to a different account.
+        </p>
+        <Button onClick={() => router.push("/chat")} variant="primary" size="sm">
+          Start a new chat
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[#212121] overflow-hidden relative">
@@ -10791,12 +10931,198 @@ export const MessageList: FC<MessageListProps> = ({
 
 ### `client/components/chat/MessageItem.tsx`
 
-*Path:* `client/components/chat/MessageItem.tsx` | *Lines:* 120
+*Path:* `client/components/chat/MessageItem.tsx` | *Lines:* 665
 
 ```tsx
-import { useState, type FC } from "react";
-import { Sparkles, AlertCircle, Check, Copy } from "lucide-react";
+import { useState, useEffect, type FC, type ReactNode } from "react";
+import {
+  Sparkles,
+  AlertCircle,
+  Check,
+  Copy,
+  Brain,
+  ChevronDown,
+  ChevronRight,
+  Mail,
+  Send,
+  X,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+} from "lucide-react";
 import type { Message } from "@/lib/db/queries/messages";
+import { Button } from "@/client/components/ui/Button";
+
+interface ActionApprovalCardProps {
+  actionId: string;
+  contentHash: string;
+  preview?: { to?: string; subject?: string; body?: string };
+  initialStatus?: string;
+}
+
+const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
+  actionId,
+  contentHash,
+  preview,
+  initialStatus = "waiting_for_approval",
+}) => {
+  const [status, setStatus] = useState<string>(initialStatus);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [sentResult, setSentResult] = useState<{ messageId?: string } | null>(null);
+
+  useEffect(() => {
+    fetch(`/api/v1/actions/${actionId}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.action) {
+          setStatus(data.action.status);
+          if (data.action.execution_result) {
+            setSentResult(data.action.execution_result);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [actionId]);
+
+  const handleApprove = async () => {
+    try {
+      setIsSubmitting(true);
+      setErrorMessage(null);
+      const res = await fetch(`/api/v1/actions/${actionId}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contentHash }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error?.message || "Failed to approve and send email");
+      }
+      setStatus("sent");
+      setSentResult(data.result);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to send email");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleReject = async () => {
+    try {
+      setIsSubmitting(true);
+      setErrorMessage(null);
+      const res = await fetch(`/api/v1/actions/${actionId}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "User cancelled from UI" }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error?.message || "Failed to cancel email");
+      }
+      setStatus("cancelled");
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to cancel email");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 p-4 rounded-2xl bg-[#1e1e1e] border border-white/10 space-y-3 shadow-lg">
+      <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+        <div className="flex items-center gap-2 text-xs font-semibold text-white">
+          <Mail className="w-4 h-4 text-emerald-400" />
+          <span>Email Draft & Send Approval</span>
+        </div>
+        <div>
+          {status === "sent" ? (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-500/30">
+              <CheckCircle2 className="w-3 h-3" />
+              Sent
+            </span>
+          ) : status === "cancelled" ? (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-400 border border-white/10">
+              <X className="w-3 h-3" />
+              Cancelled
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-950/60 text-amber-400 border border-amber-500/30">
+              <Clock className="w-3 h-3" />
+              Waiting for Approval
+            </span>
+          )}
+        </div>
+      </div>
+
+      {preview && (
+        <div className="space-y-1.5 text-xs text-zinc-300 bg-black/40 p-3 rounded-xl border border-white/5 font-mono">
+          {preview.to && (
+            <div>
+              <span className="text-zinc-500">To: </span>
+              <span className="text-emerald-300">{preview.to}</span>
+            </div>
+          )}
+          {preview.subject && (
+            <div>
+              <span className="text-zinc-500">Subject: </span>
+              <span className="text-white font-sans font-medium">{preview.subject}</span>
+            </div>
+          )}
+          {preview.body && (
+            <div className="pt-2 border-t border-white/5 font-sans whitespace-pre-wrap text-zinc-300 leading-relaxed">
+              {preview.body}
+            </div>
+          )}
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-2 rounded-lg bg-red-950/60 border border-red-500/30 text-red-300 text-xs flex items-center gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-400" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {status === "sent" ? (
+        <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-500/25">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>
+            Email successfully dispatched via Gmail API!{" "}
+            {sentResult?.messageId ? `(ID: ${sentResult.messageId})` : ""}
+          </span>
+        </div>
+      ) : status === "cancelled" ? (
+        <div className="text-xs text-zinc-400 italic">This email send action was cancelled.</div>
+      ) : (
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleReject}
+            disabled={isSubmitting}
+            className="text-xs text-zinc-400 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5 mr-1" />
+            Discard
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={handleApprove}
+            isLoading={isSubmitting}
+            className="text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium shadow-md shadow-emerald-900/30"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Approve & Send Email</span>
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export interface MessageItemProps {
   message: Message;
@@ -10807,6 +11133,17 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
   const isUser = message.role === "user";
   const isFailed = message.status === "failed";
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [showSteps, setShowSteps] = useState(false);
+
+  const metadata = (message.api_metadata || {}) as Record<string, unknown>;
+  const toolsUsed = (metadata.toolsUsed || []) as string[];
+  const agentSteps = (metadata.agentSteps || []) as Array<{
+    step: number;
+    thought?: string;
+    toolCall?: { name: string; arguments: Record<string, unknown> };
+    toolResult?: { status: string; result?: unknown; error?: string };
+    toolCalls?: Array<{ name: string; arguments: Record<string, unknown>; result?: { status: string; result?: unknown; error?: string } }>;
+  }>;
 
   const handleCopy = (code: string, index: number) => {
     if (navigator?.clipboard) {
@@ -10816,25 +11153,79 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
     }
   };
 
-  // Safe code block formatter without dangerous innerHTML
-  const renderFormattedContent = (content: string) => {
-    const parts = content.split(/(```[\s\S]*?```)/g);
+  // Parse inline styles: bold (**text**), italic (*text*), inline code (`code`), links ([text](url))
+  const renderInline = (text: string): ReactNode => {
+    if (!text) return "";
+    const parts = text.split(/(\*\*[\s\S]*?\*\*|`[\s\S]*?`|\[.*?\]\(.*?\)|\*[\s\S]*?\*)/g);
 
-    return parts.map((part, index) => {
-      if (part.startsWith("```") && part.endsWith("```")) {
-        const lines = part.slice(3, -3).trim().split("\n");
+    return parts.map((part, i) => {
+      if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+        return (
+          <strong key={i} className="font-semibold text-white">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+        return (
+          <code
+            key={i}
+            className="px-1.5 py-0.5 mx-0.5 rounded bg-white/10 font-mono text-[12px] text-emerald-300 border border-white/5"
+          >
+            {part.slice(1, -1)}
+          </code>
+        );
+      }
+      if (part.startsWith("[") && part.includes("](") && part.endsWith(")")) {
+        const match = part.match(/^\[(.*?)\]\((.*?)\)$/);
+        if (match) {
+          return (
+            <a
+              key={i}
+              href={match[2]}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2"
+            >
+              {match[1]}
+            </a>
+          );
+        }
+      }
+      if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
+        return (
+          <em key={i} className="italic text-zinc-300">
+            {part.slice(1, -1)}
+          </em>
+        );
+      }
+      return part;
+    });
+  };
+
+  // Safe markdown block formatter (Code blocks, Tables, Headings, Lists, Quotes)
+  const renderFormattedContent = (content: string): ReactNode => {
+    // 1. Separate code blocks from regular markdown
+    const segments = content.split(/(```[\s\S]*?```)/g);
+
+    return segments.map((segment, segIdx) => {
+      if (segment.startsWith("```") && segment.endsWith("```")) {
+        const lines = segment.slice(3, -3).trim().split("\n");
         const language = lines[0].match(/^[a-zA-Z0-9_-]+$/) ? lines[0] : "";
         const code = language ? lines.slice(1).join("\n") : lines.join("\n");
 
         return (
-          <div key={index} className="my-3 rounded-xl bg-black border border-white/10 overflow-hidden shadow-sm">
+          <div
+            key={segIdx}
+            className="my-3 rounded-xl bg-black border border-white/10 overflow-hidden shadow-sm"
+          >
             <div className="bg-[#2f2f2f] px-4 py-1.5 flex items-center justify-between text-xs text-zinc-300 font-mono border-b border-white/5">
               <span>{language || "code"}</span>
               <button
-                onClick={() => handleCopy(code, index)}
+                onClick={() => handleCopy(code, segIdx)}
                 className="flex items-center gap-1.5 text-zinc-400 hover:text-white transition-colors"
               >
-                {copiedIndex === index ? (
+                {copiedIndex === segIdx ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-emerald-400" />
                     <span className="text-[11px] text-emerald-400">Copied!</span>
@@ -10854,12 +11245,228 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
         );
       }
 
-      // Format inline paragraphs and line breaks
-      return (
-        <span key={index} className="whitespace-pre-wrap">
-          {part}
-        </span>
-      );
+      // 2. Parse block elements (tables, headings, lists, quotes, paragraphs)
+      const lines = segment.split(/\r?\n/);
+      const blocks: ReactNode[] = [];
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (!trimmed) {
+          i++;
+          continue;
+        }
+
+        // Table detection (| col1 | col2 | ... and separator | --- |)
+        if (
+          trimmed.startsWith("|") &&
+          trimmed.endsWith("|") &&
+          i + 1 < lines.length &&
+          lines[i + 1].trim().startsWith("|") &&
+          lines[i + 1].includes("---")
+        ) {
+          const tableLines: string[] = [];
+          while (
+            i < lines.length &&
+            lines[i].trim().startsWith("|") &&
+            lines[i].trim().endsWith("|")
+          ) {
+            tableLines.push(lines[i].trim());
+            i++;
+          }
+          const parseRow = (r: string) =>
+            r
+              .split("|")
+              .slice(1, -1)
+              .map((c) => c.trim());
+          const header = parseRow(tableLines[0]);
+          const rows = tableLines.slice(2).map(parseRow);
+
+          blocks.push(
+            <div
+              key={`table-${i}`}
+              className="my-3.5 overflow-x-auto rounded-xl border border-white/10 bg-[#171717]/60 shadow-sm"
+            >
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-white/[0.04] border-b border-white/10">
+                    {header.map((col, idx) => (
+                      <th
+                        key={idx}
+                        className="px-3.5 py-2.5 font-semibold text-white tracking-wide border-r border-white/5 last:border-r-0"
+                      >
+                        {renderInline(col)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-white/[0.02] transition-colors">
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className="px-3.5 py-2.5 text-zinc-300 align-top leading-relaxed border-r border-white/5 last:border-r-0"
+                        >
+                          {renderInline(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+          continue;
+        }
+
+        // Headings (#, ##, ###)
+        if (trimmed.startsWith("### ")) {
+          blocks.push(
+            <h3
+              key={`h3-${i}`}
+              className="text-base font-semibold text-emerald-300 mt-4 mb-1.5 tracking-tight"
+            >
+              {renderInline(trimmed.slice(4))}
+            </h3>
+          );
+          i++;
+          continue;
+        }
+        if (trimmed.startsWith("## ")) {
+          blocks.push(
+            <h2
+              key={`h2-${i}`}
+              className="text-lg font-bold text-white mt-5 mb-2 tracking-tight"
+            >
+              {renderInline(trimmed.slice(3))}
+            </h2>
+          );
+          i++;
+          continue;
+        }
+        if (trimmed.startsWith("# ")) {
+          blocks.push(
+            <h1
+              key={`h1-${i}`}
+              className="text-xl font-bold text-white mt-6 mb-2.5 tracking-tight"
+            >
+              {renderInline(trimmed.slice(2))}
+            </h1>
+          );
+          i++;
+          continue;
+        }
+
+        // Horizontal Rule
+        if (trimmed === "---" || trimmed === "***") {
+          blocks.push(<hr key={`hr-${i}`} className="my-4 border-white/10" />);
+          i++;
+          continue;
+        }
+
+        // Blockquote (> )
+        if (trimmed.startsWith("> ")) {
+          const quoteLines: string[] = [];
+          while (i < lines.length && lines[i].trim().startsWith(">")) {
+            quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+            i++;
+          }
+          blocks.push(
+            <blockquote
+              key={`quote-${i}`}
+              className="border-l-2 border-emerald-500/70 pl-3.5 my-2.5 italic text-zinc-300 bg-white/[0.02] py-1 rounded-r-lg text-sm"
+            >
+              {renderInline(quoteLines.join(" "))}
+            </blockquote>
+          );
+          continue;
+        }
+
+        // Unordered List (* or -)
+        if (trimmed.match(/^(\*|-)\s+/)) {
+          const items: string[] = [];
+          while (
+            i < lines.length &&
+            (lines[i].trim().match(/^(\*|-)\s+/) ||
+              (lines[i].startsWith("  ") && items.length > 0))
+          ) {
+            if (lines[i].trim().match(/^(\*|-)\s+/)) {
+              items.push(lines[i].trim().replace(/^(\*|-)\s+/, ""));
+            } else if (items.length > 0) {
+              items[items.length - 1] += " " + lines[i].trim();
+            }
+            i++;
+          }
+          blocks.push(
+            <ul key={`ul-${i}`} className="space-y-1.5 my-2.5 pl-1 text-sm">
+              {items.map((item, idx) => (
+                <li key={idx} className="flex items-start gap-2.5 text-zinc-200">
+                  <span className="text-emerald-400 mt-1.5 text-[8px] select-none shrink-0">●</span>
+                  <span className="flex-1 leading-relaxed">{renderInline(item)}</span>
+                </li>
+              ))}
+            </ul>
+          );
+          continue;
+        }
+
+        // Ordered List (1. 2. )
+        if (trimmed.match(/^\d+\.\s+/)) {
+          const items: { num: string; text: string }[] = [];
+          while (
+            i < lines.length &&
+            (lines[i].trim().match(/^\d+\.\s+/) ||
+              (lines[i].startsWith("  ") && items.length > 0))
+          ) {
+            if (lines[i].trim().match(/^\d+\.\s+/)) {
+              const m = lines[i].trim().match(/^(\d+)\.\s+(.*)/);
+              if (m) items.push({ num: m[1], text: m[2] });
+            } else if (items.length > 0) {
+              items[items.length - 1].text += " " + lines[i].trim();
+            }
+            i++;
+          }
+          blocks.push(
+            <ol key={`ol-${i}`} className="space-y-1.5 my-2.5 pl-1 text-sm">
+              {items.map((item, idx) => (
+                <li key={idx} className="flex items-start gap-2.5 text-zinc-200">
+                  <span className="text-emerald-400 font-mono text-xs mt-0.5 select-none shrink-0">
+                    {item.num}.
+                  </span>
+                  <span className="flex-1 leading-relaxed">{renderInline(item.text)}</span>
+                </li>
+              ))}
+            </ol>
+          );
+          continue;
+        }
+
+        // Regular Paragraph
+        const pLines: string[] = [line];
+        i++;
+        while (
+          i < lines.length &&
+          lines[i].trim() &&
+          !lines[i].trim().startsWith("|") &&
+          !lines[i].trim().startsWith("#") &&
+          !lines[i].trim().match(/^(\*|-|\d+\.)\s+/) &&
+          !lines[i].trim().startsWith("> ") &&
+          lines[i].trim() !== "---"
+        ) {
+          pLines.push(lines[i]);
+          i++;
+        }
+        blocks.push(
+          <p key={`p-${i}`} className="my-2 leading-7 text-zinc-200 text-sm">
+            {renderInline(pLines.join(" "))}
+          </p>
+        );
+      }
+
+      return <div key={segIdx}>{blocks}</div>;
     });
   };
 
@@ -10891,9 +11498,87 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
           )}
         </div>
 
+        {toolsUsed.length > 0 && (
+          <div className="pt-0.5 pb-1">
+            <button
+              type="button"
+              onClick={() => setShowSteps(!showSteps)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/25 text-emerald-400 text-xs font-mono hover:bg-emerald-950/70 transition-colors"
+            >
+              <Brain className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>
+                Agent Actions: {toolsUsed.join(", ")}
+              </span>
+              {showSteps ? (
+                <ChevronDown className="w-3 h-3 ml-0.5" />
+              ) : (
+                <ChevronRight className="w-3 h-3 ml-0.5" />
+              )}
+            </button>
+
+            {showSteps && (
+              <div className="mt-2 p-3 rounded-xl bg-black/60 border border-white/10 text-xs space-y-2 font-mono text-zinc-300">
+                <div className="text-[11px] text-zinc-400 font-semibold border-b border-white/5 pb-1">
+                  LangGraph Steps ({agentSteps.length} step{agentSteps.length === 1 ? "" : "s"}):
+                </div>
+                {agentSteps.map((step, idx) => (
+                  <div key={idx} className="space-y-1 bg-white/[0.02] p-2 rounded-lg border border-white/5">
+                    <div className="flex items-center justify-between text-[11px] text-emerald-400">
+                      <span className="font-bold">Step {step.step || idx + 1}: {step.toolCall?.name || step.toolCalls?.[0]?.name || "Reasoning"}</span>
+                      {step.toolResult?.status && (
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] ${step.toolResult.status === "success" ? "bg-emerald-900/60 text-emerald-300" : "bg-red-900/60 text-red-300"}`}>
+                          {step.toolResult.status}
+                        </span>
+                      )}
+                    </div>
+                    {step.thought && (
+                      <p className="text-zinc-400 text-[11px] italic">
+                        Thought: {step.thought}
+                      </p>
+                    )}
+                    {step.toolCall?.arguments && (
+                      <div className="text-[11px] text-zinc-300 bg-black/40 p-1.5 rounded border border-white/5 overflow-x-auto">
+                        <span className="text-zinc-500">Params: </span>
+                        {JSON.stringify(step.toolCall.arguments)}
+                      </div>
+                    )}
+                    {step.toolResult?.result !== undefined && (
+                      <div className="text-[11px] text-zinc-300 bg-black/40 p-1.5 rounded border border-white/5 overflow-x-auto">
+                        <span className="text-emerald-500">Observation: </span>
+                        {typeof step.toolResult.result === "string" ? step.toolResult.result : JSON.stringify(step.toolResult.result)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="text-[#ececec] leading-7 break-words">
           {renderFormattedContent(message.content)}
         </div>
+
+        {/* Interactive Human-in-the-Loop Action Approval Cards */}
+        {agentSteps
+          .map((s) => s.toolResult?.result)
+          .filter(
+            (r): r is {
+              actionId: string;
+              contentHash: string;
+              preview?: { to?: string; subject?: string; body?: string };
+              status?: string;
+            } => Boolean(r && typeof r === "object" && "actionId" in r && "contentHash" in r)
+          )
+          .map((pa) => (
+            <ActionApprovalCard
+              key={pa.actionId}
+              actionId={pa.actionId}
+              contentHash={pa.contentHash}
+              preview={pa.preview}
+              initialStatus={pa.status}
+            />
+          ))}
 
         {isFailed && (
           <div className="flex items-center gap-2 pt-2 text-xs text-red-400">
@@ -11198,7 +11883,7 @@ export const MemoryList: FC<MemoryListProps> = ({
                         </>
                       )}
                     </span>
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-[11px] text-zinc-500" suppressHydrationWarning>
                       Added on {new Date(mem.created_at).toLocaleDateString()}
                     </span>
                   </div>
@@ -11382,7 +12067,7 @@ export const MemoryEditor: FC<MemoryEditorProps> = ({
 
 ### `client/app/layout.tsx`
 
-*Path:* `client/app/layout.tsx` | *Lines:* 22
+*Path:* `client/app/layout.tsx` | *Lines:* 25
 
 ```tsx
 import type { Metadata } from "next";
@@ -11399,8 +12084,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="h-full dark">
-      <body className="h-full flex flex-col antialiased bg-[#212121] text-[#ececec]">
+    <html lang="en" className="h-full dark" suppressHydrationWarning>
+      <body
+        className="h-full flex flex-col antialiased bg-[#212121] text-[#ececec]"
+        suppressHydrationWarning
+      >
         {children}
       </body>
     </html>
@@ -12038,15 +12726,27 @@ export default function SettingsAppLayout({ children }: { children: ReactNode })
 
 ### `client/app/settings/account/page.tsx`
 
-*Path:* `client/app/settings/account/page.tsx` | *Lines:* 8
+*Path:* `client/app/settings/account/page.tsx` | *Lines:* 20
 
 ```tsx
 "use client";
 
+import { Suspense } from "react";
 import { AccountSettingsPageView } from "@/client/views/AccountSettingsPageView";
+import { Spinner } from "@/client/components/ui/Spinner";
 
 export default function AccountSettingsPage() {
-  return <AccountSettingsPageView />;
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[#0d0d0d]">
+          <Spinner size="lg" />
+        </div>
+      }
+    >
+      <AccountSettingsPageView />
+    </Suspense>
+  );
 }
 ```
 
@@ -12054,32 +12754,93 @@ export default function AccountSettingsPage() {
 
 ### `client/views/AccountSettingsPageView.tsx`
 
-*Path:* `client/views/AccountSettingsPageView.tsx` | *Lines:* 99
+*Path:* `client/views/AccountSettingsPageView.tsx` | *Lines:* 232
 
 ```tsx
 "use client";
 
 import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import { User, Shield, Database, LogOut } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { User, Shield, Database, LogOut, Mail, CheckCircle2 } from "lucide-react";
 import { Button } from "@/client/components/ui/Button";
 import { Spinner } from "@/client/components/ui/Spinner";
 
 export function AccountSettingsPageView() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [user, setUser] = useState<{ id: string; email: string; display_name?: string } | null>(null);
+  const [gmailStatus, setGmailStatus] = useState<{
+    connected: boolean;
+    email?: string;
+    scopes?: string[];
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isConnectingGmail, setIsConnectingGmail] = useState(false);
+  const [isDisconnectingGmail, setIsDisconnectingGmail] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const fetchGmailStatus = async () => {
+    try {
+      const res = await fetch("/api/v1/integrations/gmail/status");
+      if (res.ok) {
+        const data = await res.json();
+        setGmailStatus(data);
+      }
+    } catch (err) {
+      console.error("Failed to load Gmail integration status:", err);
+    }
+  };
 
   useEffect(() => {
-    fetch("/api/v1/auth/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.user) {
-          setUser(data.user);
-        }
-      })
-      .finally(() => setIsLoading(false));
-  }, []);
+    Promise.all([
+      fetch("/api/v1/auth/me")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.user) {
+            setUser(data.user);
+          }
+        }),
+      fetchGmailStatus(),
+    ]).finally(() => setIsLoading(false));
+
+    if (searchParams.get("gmail_connected") === "true") {
+      setStatusMessage("Gmail account successfully connected!");
+      setTimeout(() => setStatusMessage(null), 5000);
+    }
+  }, [searchParams]);
+
+  const handleConnectGmail = async () => {
+    try {
+      setIsConnectingGmail(true);
+      const res = await fetch("/api/v1/integrations/gmail/connect");
+      if (!res.ok) throw new Error("Failed to initialize Google OAuth");
+      const data = await res.json();
+      if (data?.url) {
+        window.location.href = data.url;
+      }
+    } catch (err) {
+      console.error(err);
+      setStatusMessage("Failed to initiate Google OAuth.");
+    } finally {
+      setIsConnectingGmail(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    try {
+      setIsDisconnectingGmail(true);
+      const res = await fetch("/api/v1/integrations/gmail", { method: "DELETE" });
+      if (res.ok) {
+        setGmailStatus({ connected: false });
+        setStatusMessage("Gmail integration disconnected.");
+        setTimeout(() => setStatusMessage(null), 4000);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setIsDisconnectingGmail(false);
+    }
+  };
 
   const handleLogout = async () => {
     await fetch("/api/v1/auth/logout", { method: "POST" });
@@ -12099,9 +12860,16 @@ export function AccountSettingsPageView() {
       <div className="border-b border-white/10 pb-4">
         <h1 className="text-xl font-semibold text-white">Account Settings</h1>
         <p className="text-xs text-zinc-400 mt-1">
-          Manage your personal profile and authentication settings.
+          Manage your personal profile, OAuth integrations, and authentication settings.
         </p>
       </div>
+
+      {statusMessage && (
+        <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
 
       <div className="space-y-4">
         {/* Profile Card */}
@@ -12133,6 +12901,71 @@ export function AccountSettingsPageView() {
           </div>
         </div>
 
+        {/* Gmail MCP Integration Card */}
+        <div className="rounded-2xl border border-white/10 bg-[#171717] p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-500/10 text-red-400 border border-red-500/20 flex items-center justify-center">
+                <Mail className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-white">Gmail MCP Integration</h3>
+                <p className="text-xs text-zinc-400">
+                  Allow your AI agent to search, read, and draft emails on your behalf.
+                </p>
+              </div>
+            </div>
+
+            {gmailStatus?.connected ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-500/30">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Connected
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-zinc-800 text-zinc-400 border border-white/10">
+                <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" />
+                Not Connected
+              </span>
+            )}
+          </div>
+
+          <div className="pt-3 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            {gmailStatus?.connected ? (
+              <>
+                <div>
+                  <span className="text-zinc-500 block">Connected Gmail Account</span>
+                  <span className="text-zinc-200 font-mono">{gmailStatus.email || "Active"}</span>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleDisconnectGmail}
+                  disabled={isDisconnectingGmail}
+                  className="text-xs text-red-400 hover:text-red-300 border-red-500/20"
+                >
+                  {isDisconnectingGmail ? "Disconnecting..." : "Disconnect Gmail"}
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="text-zinc-400">
+                  Connect your Google account to enable email search and agentic drafting.
+                </p>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleConnectGmail}
+                  disabled={isConnectingGmail}
+                  className="gap-2 shrink-0 bg-red-600 hover:bg-red-500 border-red-500 text-white"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>{isConnectingGmail ? "Connecting..." : "Connect Gmail"}</span>
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+
         {/* System & Architecture Info */}
         <div className="rounded-2xl border border-white/10 bg-[#171717]/60 p-5 space-y-3">
           <div className="flex items-center gap-2 text-xs font-semibold text-zinc-300">
@@ -12140,7 +12973,7 @@ export function AccountSettingsPageView() {
             <span>Architecture & Data Storage</span>
           </div>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Your conversations and long-term memories are stored securely in PostgreSQL with strict ownership isolation. No another user can view or modify your data.
+            Your conversations, Gmail tokens, and long-term memories are stored securely in PostgreSQL with AES-256-GCM encryption and strict ownership isolation. No other user can view or modify your data.
           </p>
         </div>
 
@@ -15675,9 +16508,9 @@ dotenv.config({ path: ".env.local" });
 import { query, closeDbPool } from "@/lib/db/client";
 import { createSessionForUser } from "@/lib/db/queries/sessions";
 import { createMemoryForUser, listMemoriesForUser } from "@/lib/db/queries/memories";
-import { getAgentRuntime, AgentRuntime } from "@/lib/agent/runtime";
-import { getToolRegistry, ToolRegistry } from "@/lib/agent/tools/registry";
-import { getToolExecutor, ToolExecutor } from "@/lib/agent/tools/executor";
+import { AgentRuntime } from "@/lib/agent/runtime";
+import { getToolRegistry } from "@/lib/agent/tools/registry";
+import { getToolExecutor } from "@/lib/agent/tools/executor";
 import { MockLLMProvider } from "@/lib/llm/providers/mock";
 import { LLMRouter } from "@/lib/llm/router";
 import { ProviderRegistry } from "@/lib/llm/registry";
@@ -15854,7 +16687,7 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
     expect(job.status).toBe("pending");
 
     // 2. Process job via BackgroundWorker
-    const workerRes = await backgroundWorker.processPendingJobs(10);
+    const workerRes = await backgroundWorker.processPendingJobs(50);
     expect(workerRes.processed).toBeGreaterThanOrEqual(1);
 
     // 3. Verify memory was created and persisted in public.memories
@@ -16037,6 +16870,6 @@ test.describe("Conversational AI Full User Journey", () => {
 ## Export Summary
 
 - **Total Files Exported:** 146
-- **Total Lines of Code:** 14579
+- **Total Lines of Code:** 15380
 - **Automated Test Suites:** 31 Vitest unit/integration tests + Playwright E2E full user journey
 - **TypeScript Strict Mode:** Enforced with 0 `any` types

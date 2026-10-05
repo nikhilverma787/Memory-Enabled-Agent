@@ -17,17 +17,23 @@ export const GET = withApiHandler(async (req: Request) => {
 export const POST = withApiHandler(async (req: Request) => {
   const user = await requireUser(req);
   let title = "New chat";
+  let initialMessage: { message: string; clientTurnId?: string } | undefined;
 
   try {
     const body = await req.json();
     const parsed = createSessionSchema.safeParse(body);
-    if (parsed.success && parsed.data.title) {
-      title = parsed.data.title;
+    if (parsed.success) {
+      if (parsed.data.title) {
+        title = parsed.data.title;
+      }
+      if (parsed.data.initialMessage) {
+        initialMessage = parsed.data.initialMessage;
+      }
     }
   } catch {
     // Body is optional
   }
 
-  const result = await sessionService.createSession(user.id, title);
+  const result = await sessionService.createSessionWithInitialTurn(user.id, title, initialMessage);
   return apiSuccess(result, 201);
 });

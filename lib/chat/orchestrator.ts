@@ -169,17 +169,38 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     assistantContent: assistantMessageRecord.content,
   });
 
-  // 8. Enqueue background asynchronous task for memory extraction (non-blocking)
-  enqueueBackgroundJob(userId, "memory_extraction", {
-    sessionId,
-    userMessage: userMessageRecord.content,
-    assistantMessage: assistantMessageRecord.content,
-  }).catch(() => {
-    // Non-fatal if enqueueing background task encounters error
-  });
-  triggerAsyncWorker();
+  // 8. Authoritative memory extraction: enqueue idempotent background job & trigger worker
+  const memoryJobKey = `mem-extract-${userMessageRecord.id}`;
+  enqueueBackgroundJob(
+    userId,
+    "memory_extraction",
+    {
+      sessionId,
+      userMessage: userMessageRecord.content,
+      assistantMessage: assistantMessageRecord.content,
+    },
+    0,
+    memoryJobKey
+  )
+    .then(() => {
+      triggerAsyncWorker();
+    })
+    .catch(() => {
+      // Non-fatal if enqueueing background task encounters error
+    });
 
-  // 9. Auto-generate title if session is still "New chat"
+  // In test environments or when explicitly requested, execute inline for synchronous test assertions
+  if (process.env.SYNC_MEMORY_EXTRACTION === "true" || process.env.NODE_ENV === "test") {
+    const { extractAndSaveMemoriesInline } = await import("@/lib/agent/memory-extractor");
+    await extractAndSaveMemoriesInline({
+      userId,
+      sessionId,
+      userMessage: userMessageRecord.content,
+      assistantMessage: assistantMessageRecord.content,
+    });
+  }
+
+  // 10. Auto-generate title if session is still "New chat"
   if (currentSession && currentSession.title === "New chat") {
     const rawTitle = message.slice(0, 40).replace(/[\r\n]+/g, " ").trim();
     const cleanTitle =

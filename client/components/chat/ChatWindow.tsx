@@ -1,10 +1,31 @@
 "use client";
 
 import { useState, useEffect, useCallback, type FC } from "react";
+import { useRouter } from "next/navigation";
+import { AlertCircle } from "lucide-react";
 import type { Message } from "@/lib/db/queries/messages";
 import { MessageList } from "./MessageList";
 import { MessageComposer } from "./MessageComposer";
 import { Spinner } from "@/client/components/ui/Spinner";
+import { Button } from "@/client/components/ui/Button";
+import { apiClient, ApiClientError } from "@/client/services/api-client";
+
+interface ChatResponseData {
+  error?: { message?: string };
+  userMessage: { id: string; content: string; createdAt: string };
+  assistantMessage: {
+    id: string;
+    content: string;
+    provider: string | null;
+    model: string | null;
+    createdAt: string;
+  };
+  usage?: Record<string, unknown>;
+  agent?: {
+    steps?: unknown[];
+    toolsUsed?: string[];
+  };
+}
 
 export interface ChatWindowProps {
   sessionId: string;
@@ -17,6 +38,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   initialTitle = "New chat",
   onSessionTitleUpdated,
 }) => {
+  const router = useRouter();
   const [messages, setMessages] = useState<Message[]>([]);
   const [title, setTitle] = useState(initialTitle);
   const [isLoadingMessages, setIsLoadingMessages] = useState(true);
@@ -25,35 +47,43 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   const [totalMessages, setTotalMessages] = useState(0);
   const [isSending, setIsSending] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [isNotFound, setIsNotFound] = useState(false);
 
   // Load message history and session details for this session
   const fetchMessages = useCallback(async () => {
     try {
       setIsLoadingMessages(true);
       setErrorBanner(null);
-      const [msgsRes, sessionRes] = await Promise.all([
-        fetch(`/api/v1/sessions/${sessionId}/messages?limit=50&offset=0&order=desc`),
-        fetch(`/api/v1/sessions/${sessionId}`),
+      setIsNotFound(false);
+
+      const [msgsData, sessionData] = await Promise.all([
+        apiClient.getSessionMessages(sessionId, 50, 0, "desc"),
+        apiClient.getSession(sessionId).catch(() => null),
       ]);
 
-      if (!msgsRes.ok) {
-        throw new Error("Failed to load message history");
-      }
-      const data = await msgsRes.json();
-      const rawMessages: Message[] = data.messages || [];
+      const rawMessages = (msgsData.messages as unknown as Message[]) || [];
       // Reverse order=desc to display in chronological order (top to bottom)
       setMessages([...rawMessages].reverse());
-      setHasMore(data.pagination?.hasMore || false);
-      setTotalMessages(data.pagination?.total || rawMessages.length);
+      setHasMore(rawMessages.length >= 50);
+      setTotalMessages(rawMessages.length);
 
-      if (sessionRes.ok) {
-        const sessionData = await sessionRes.json();
-        if (sessionData.session?.title) {
-          setTitle(sessionData.session.title);
-        }
+      if (sessionData?.session?.title) {
+        setTitle(sessionData.session.title);
       }
     } catch (err: unknown) {
-      console.error(err);
+      if (err instanceof ApiClientError) {
+        if (err.status === 401) {
+          if (typeof window !== "undefined") {
+            window.location.href = `/login?from=${encodeURIComponent(window.location.pathname)}`;
+          }
+          return;
+        }
+        if (err.status === 404) {
+          setIsNotFound(true);
+          return;
+        }
+      }
+      console.warn("Could not load message history:", err);
       setErrorBanner("Failed to load conversation history. Please refresh.");
     } finally {
       setIsLoadingMessages(false);
@@ -64,15 +94,11 @@ export const ChatWindow: FC<ChatWindowProps> = ({
     if (isLoadingMore || !hasMore) return;
     try {
       setIsLoadingMore(true);
-      const res = await fetch(
-        `/api/v1/sessions/${sessionId}/messages?limit=50&offset=${messages.length}&order=desc`
-      );
-      if (!res.ok) throw new Error("Failed to load earlier messages");
-      const data = await res.json();
-      const earlier: Message[] = data.messages || [];
+      const data = await apiClient.getSessionMessages(sessionId, 50, messages.length, "desc");
+      const earlier = (data.messages as unknown as Message[]) || [];
       setMessages((prev) => [...[...earlier].reverse(), ...prev]);
-      setHasMore(data.pagination?.hasMore || false);
-      setTotalMessages(data.pagination?.total || 0);
+      setHasMore(earlier.length >= 50);
+      setTotalMessages((prev) => prev + earlier.length);
     } catch (err) {
       console.error("Failed to load earlier messages:", err);
     } finally {
@@ -112,20 +138,14 @@ export const ChatWindow: FC<ChatWindowProps> = ({
     setMessages((prev) => [...prev, optimisticUserMessage]);
 
     try {
-      const res = await fetch("/api/v1/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId,
-          clientTurnId,
-          message: text,
-        }),
-      });
+      const data = (await apiClient.sendChatMessage({
+        sessionId,
+        clientTurnId,
+        message: text,
+      })) as unknown as ChatResponseData;
 
-      const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to generate AI response");
+      if (!data || !data.userMessage || !data.assistantMessage) {
+        throw new Error("Invalid response format received from chat service");
       }
 
       // Format persisted messages from API response
@@ -154,7 +174,11 @@ export const ChatWindow: FC<ChatWindowProps> = ({
         model: data.assistantMessage.model,
         request_id: null,
         status: "completed",
-        api_metadata: data.usage || {},
+        api_metadata: {
+          ...(data.usage || {}),
+          agentSteps: data.agent?.steps,
+          toolsUsed: data.agent?.toolsUsed,
+        },
         client_turn_id: null,
         parent_message_id: data.userMessage.id,
         embedding_model: null,
@@ -206,6 +230,23 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   const handleRetry = (content: string) => {
     handleSendMessage(content);
   };
+
+  if (isNotFound) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-[#212121] p-6 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 mx-auto">
+          <AlertCircle className="w-6 h-6 text-amber-400" />
+        </div>
+        <h2 className="text-base font-medium text-white">Conversation Not Found</h2>
+        <p className="text-xs text-zinc-400 max-w-sm mx-auto">
+          This chat session does not exist, has been deleted, or belongs to a different account.
+        </p>
+        <Button onClick={() => router.push("/chat")} variant="primary" size="sm">
+          Start a new chat
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[#212121] overflow-hidden relative">

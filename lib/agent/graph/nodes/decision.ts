@@ -1,0 +1,71 @@
+import { AgentStateType, AgentStateUpdate } from "../state";
+import { ToolRegistry, getToolRegistry } from "@/lib/agent/tools/registry";
+import { LLMRouter, getLLMRouter } from "@/lib/llm/router";
+import { parseAgentDecision } from "@/lib/agent/decision";
+import { logger } from "@/lib/observability/logger";
+
+export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) {
+  const toolRegistry = registry || getToolRegistry();
+  const llmRouter = router || getLLMRouter();
+
+  return async function agentDecision(
+    state: AgentStateType
+  ): Promise<AgentStateUpdate> {
+    const now = Date.now();
+    const elapsed = now - (state.startTime || now);
+
+    // Timeout check
+    if (elapsed > state.timeoutMs) {
+      logger.warn("Agent execution timed out", { elapsed, timeoutMs: state.timeoutMs });
+      return {
+        status: "timeout",
+        finishReason: "timeout",
+        finalResponse: state.finalResponse || "Execution timed out while processing your request.",
+      };
+    }
+
+    // Step limit check
+    if (state.currentStep >= state.maxSteps) {
+      logger.warn("Agent reached max steps", { currentStep: state.currentStep, maxSteps: state.maxSteps });
+      return {
+        status: "max_steps",
+        finishReason: "max_steps",
+      };
+    }
+
+    // Map tools for LLM provider
+    const availableTools = toolRegistry.listTools();
+    const providerTools = availableTools.map((t) => ({
+      type: "function" as const,
+      function: {
+        name: t.name,
+        description: t.description,
+        parameters: {
+          type: "object",
+          properties: t.inputSchema.properties || {},
+          required: t.inputSchema.required || [],
+        },
+      },
+    }));
+
+    logger.debug("Agent invoking LLM decision in LangGraph", {
+      currentStep: state.currentStep,
+      messageCount: state.messages.length,
+    });
+
+    const response = await llmRouter.generate({
+      messages: state.messages,
+      maxOutputTokens: 800,
+      temperature: 0.1,
+      tools: providerTools,
+    });
+
+    const decision = parseAgentDecision(response);
+
+    return {
+      currentDecision: decision,
+      currentStep: state.currentStep + 1,
+      usage: response.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    };
+  };
+}

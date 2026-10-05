@@ -38,12 +38,25 @@ export class McpClientAdapter {
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema as ToolDefinition["inputSchema"],
-        handler: async (_ctx: ToolExecutionContext, args: Record<string, unknown>) => {
+        handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
+          // Trusted context enforcement: external tool arguments cannot override authenticated user identity
+          const safeArgs = { ...args };
+          delete safeArgs.userId;
+          delete safeArgs.user_id;
+
           const callRes = await this.rpcCall<{ content: Array<{ type: string; text: string }> }>(
             "tools/call",
             {
               name: tool.name,
-              arguments: args,
+              arguments: safeArgs,
+              _context: {
+                userId: ctx.userId,
+                sessionId: ctx.sessionId,
+              },
+            },
+            {
+              "X-User-Id": ctx.userId,
+              ...(ctx.sessionId ? { "X-Session-Id": ctx.sessionId } : {}),
             }
           );
           return callRes.content;
@@ -58,13 +71,18 @@ export class McpClientAdapter {
     return registeredToolNames;
   }
 
-  private async rpcCall<T>(method: string, params: Record<string, unknown>): Promise<T> {
+  private async rpcCall<T>(
+    method: string,
+    params: Record<string, unknown>,
+    additionalHeaders: Record<string, string> = {}
+  ): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
 
     try {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        ...additionalHeaders,
       };
       if (this.authToken) {
         headers["Authorization"] = `Bearer ${this.authToken}`;

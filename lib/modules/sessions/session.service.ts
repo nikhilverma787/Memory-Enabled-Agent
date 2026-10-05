@@ -55,6 +55,27 @@ export class SessionService {
     return { session };
   }
 
+  async createSessionWithInitialTurn(
+    userId: string,
+    title = "New chat",
+    initialMessage?: { message: string; clientTurnId?: string }
+  ): Promise<{ session: Session; turn?: unknown }> {
+    const session = await createSessionForUser(userId, title);
+    if (!initialMessage || !initialMessage.message?.trim()) {
+      return { session };
+    }
+
+    const { chatService } = await import("@/lib/modules/chat/chat.service");
+    const turn = await chatService.processChatTurn({
+      userId,
+      sessionId: session.id,
+      clientTurnId: initialMessage.clientTurnId || `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      message: initialMessage.message.trim(),
+    });
+
+    return { session, turn };
+  }
+
   async getSession(userId: string, sessionId: string): Promise<{ session: Session }> {
     const session = await getSessionForUser(userId, sessionId);
     if (!session) {

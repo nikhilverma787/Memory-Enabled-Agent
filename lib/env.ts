@@ -21,6 +21,15 @@ const envSchema = z.object({
   EMBEDDING_BASE_URL: z.string().optional().default(""),
   EMBEDDING_MODEL: z.string().default("text-embedding-3-small"),
   EMBEDDING_DIMENSIONS: z.coerce.number().default(1536),
+  GMAIL_MCP_ENABLED: z
+    .string()
+    .transform((val) => val === "true")
+    .optional()
+    .default("false"),
+  GOOGLE_CLIENT_ID: z.string().optional().default(""),
+  GOOGLE_CLIENT_SECRET: z.string().optional().default(""),
+  GOOGLE_REDIRECT_URI: z.string().optional().default("http://localhost:3000/api/v1/integrations/gmail/callback"),
+  ENCRYPTION_SECRET: z.string().optional().default(""),
 });
 
 export type Env = z.infer<typeof envSchema>;

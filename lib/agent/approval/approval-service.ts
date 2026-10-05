@@ -1,0 +1,269 @@
+import { query, withTransaction } from "@/lib/db/client";
+import { hashCanonicalPayload } from "@/lib/security/encryption";
+import { ApiError } from "@/lib/api/api-error";
+import {
+  PendingActionRecord,
+  PendingActionPayload,
+  PendingActionStatus,
+} from "@/lib/integrations/gmail/gmail-types";
+import { gmailService } from "@/lib/integrations/gmail/gmail-service";
+import { logger } from "@/lib/observability/logger";
+
+export interface CreateActionInput {
+  userId: string;
+  sessionId?: string | null;
+  actionType: "gmail_send_email" | "delete_memory" | "system_execute";
+  payload: PendingActionPayload;
+  expiresInHours?: number;
+}
+
+export class ApprovalService {
+  /**
+   * Records a pending sensitive action that requires human review and confirmation.
+   */
+  async createPendingAction(input: CreateActionInput): Promise<PendingActionRecord> {
+    const { userId, sessionId, actionType, payload, expiresInHours = 24 } = input;
+
+    // 1. Calculate canonical cryptographic SHA-256 hash
+    const contentHash = hashCanonicalPayload(payload as Record<string, unknown>);
+
+    const expiresAt = new Date(Date.now() + expiresInHours * 3600 * 1000).toISOString();
+
+    const res = await query<PendingActionRecord>(
+      `INSERT INTO public.pending_actions (
+         user_id, session_id, action_type, payload,
+         content_hash, status, expires_at
+       )
+       VALUES ($1, (SELECT id FROM public.sessions WHERE id = $2 AND user_id = $1), $3, $4, $5, 'waiting_for_approval', $6)
+       RETURNING id, user_id, session_id, action_type, payload,
+                 content_hash, status, execution_result, error_message,
+                 expires_at, approved_at, executed_at, created_at, updated_at`,
+      [userId, sessionId || null, actionType, JSON.stringify(payload), contentHash, expiresAt]
+    );
+
+    const action = res.rows[0];
+
+    // 2. Append audit log
+    await this.logAuditEvent(action.id, userId, "created", "agent", {
+      actionType,
+      recipient: payload.to,
+      subject: payload.subject,
+    });
+
+    logger.info("Created pending action requiring human approval", {
+      actionId: action.id,
+      userId,
+      actionType,
+      contentHash,
+    });
+
+    return action;
+  }
+
+  /**
+   * Retrieves a pending action ensuring multi-tenant ownership
+   */
+  async getAction(userId: string, actionId: string): Promise<PendingActionRecord | null> {
+    const res = await query<PendingActionRecord>(
+      `SELECT id, user_id, session_id, action_type, payload,
+              content_hash, status, execution_result, error_message,
+              expires_at, approved_at, executed_at, created_at, updated_at
+       FROM public.pending_actions
+       WHERE id = $1 AND user_id = $2`,
+      [actionId, userId]
+    );
+    return res.rows[0] || null;
+  }
+
+  /**
+   * Lists all pending actions for the user
+   */
+  async listPendingActions(userId: string): Promise<PendingActionRecord[]> {
+    const res = await query<PendingActionRecord>(
+      `SELECT id, user_id, session_id, action_type, payload,
+              content_hash, status, execution_result, error_message,
+              expires_at, approved_at, executed_at, created_at, updated_at
+       FROM public.pending_actions
+       WHERE user_id = $1 AND status = 'waiting_for_approval' AND expires_at > now()
+       ORDER BY created_at DESC`,
+      [userId]
+    );
+    return res.rows;
+  }
+
+  /**
+   * Approves and executes a pending action with strict hash verification & atomic locking.
+   */
+  async approveAndExecuteAction(
+    userId: string,
+    actionId: string,
+    providedHash?: string
+  ): Promise<{ status: PendingActionStatus; result?: Record<string, unknown>; error?: string }> {
+    // 1. Atomic Transaction to lock and transition state from WAITING_FOR_APPROVAL to SENDING
+    const actionToExecute = await withTransaction(async (client) => {
+      // Fetch and row-lock the action
+      const res = await client.query<PendingActionRecord>(
+        `SELECT id, user_id, session_id, action_type, payload,
+                content_hash, status, execution_result, error_message,
+                expires_at, approved_at, executed_at, created_at, updated_at
+         FROM public.pending_actions
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [actionId, userId]
+      );
+
+      const action = res.rows[0];
+      if (!action) {
+        throw ApiError.notFound("Action not found or unauthorized");
+      }
+
+      // State verification
+      if (action.status !== "waiting_for_approval") {
+        throw ApiError.badRequest(`Action cannot be approved because current status is '${action.status}'`);
+      }
+
+      // Expiration check
+      if (new Date(action.expires_at).getTime() < Date.now()) {
+        await client.query(
+          `UPDATE public.pending_actions SET status = 'expired', updated_at = now() WHERE id = $1`,
+          [actionId]
+        );
+        await this.logAuditEvent(actionId, userId, "expired", "system", {}, client);
+        return { action, expired: true, tampered: false };
+      }
+
+      // Content Integrity & Hash Verification
+      const currentPayloadHash = hashCanonicalPayload(action.payload as Record<string, unknown>);
+      if (currentPayloadHash !== action.content_hash) {
+        await client.query(
+          `UPDATE public.pending_actions SET status = 'failed', error_message = 'Content hash mismatch: action payload tampered with', updated_at = now() WHERE id = $1`,
+          [actionId]
+        );
+        await this.logAuditEvent(actionId, userId, "send_failed", "system", { reason: "tampered", error: "Content hash mismatch" }, client);
+        return { action, expired: false, tampered: true };
+      }
+
+      if (providedHash && providedHash !== action.content_hash) {
+        throw ApiError.badRequest("Approval rejected: Provided confirmation hash does not match action payload");
+      }
+
+      // Atomic state transition: WAITING_FOR_APPROVAL -> SENDING
+      await client.query(
+        `UPDATE public.pending_actions
+         SET status = 'sending', approved_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [actionId]
+      );
+
+      await this.logAuditEvent(actionId, userId, "approved", "user", {}, client);
+      await this.logAuditEvent(actionId, userId, "send_started", "system", {}, client);
+
+      return { action, expired: false, tampered: false };
+    });
+
+    if (actionToExecute.expired) {
+      throw ApiError.badRequest("Action has expired and cannot be approved");
+    }
+
+    if (actionToExecute.tampered) {
+      throw ApiError.badRequest("Approval rejected: Content hash mismatch detected (payload was modified)");
+    }
+
+    const { action } = actionToExecute;
+
+    // 2. Perform external dispatch OUTSIDE database transaction locks
+    try {
+      let executionResult: Record<string, unknown> = {};
+
+      if (action.action_type === "gmail_send_email") {
+        const sendPayload = action.payload;
+        const sendRes = await gmailService.sendEmail(userId, {
+          to: sendPayload.to,
+          subject: sendPayload.subject,
+          body: sendPayload.body,
+          cc: sendPayload.cc,
+          bcc: sendPayload.bcc,
+          threadId: sendPayload.threadId,
+        });
+        executionResult = sendRes;
+      }
+
+      // 3. Success state transition: SENDING -> SENT
+      await query(
+        `UPDATE public.pending_actions
+         SET status = 'sent', execution_result = $2, executed_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [actionId, JSON.stringify(executionResult)]
+      );
+
+      await this.logAuditEvent(actionId, userId, "send_succeeded", "system", executionResult);
+
+      logger.info("Pending action approved and executed successfully", {
+        actionId,
+        userId,
+        actionType: action.action_type,
+      });
+
+      return { status: "sent", result: executionResult };
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      logger.error("Failed executing approved action", { actionId, userId, error: errorMsg });
+
+      // If uncertain outcome (e.g. timeout or 5xx from Gmail), mark UNKNOWN to prevent duplicate re-sends
+      const isUncertain = errorMsg.includes("timeout") || errorMsg.includes("503") || errorMsg.includes("504");
+      const nextStatus = isUncertain ? "unknown" : "failed";
+
+      await query(
+        `UPDATE public.pending_actions
+         SET status = $2, error_message = $3, updated_at = now()
+         WHERE id = $1`,
+        [actionId, nextStatus, errorMsg]
+      );
+
+      await this.logAuditEvent(actionId, userId, "send_failed", "system", { error: errorMsg, status: nextStatus });
+
+      return { status: nextStatus, error: errorMsg };
+    }
+  }
+
+  /**
+   * Rejects / cancels a pending action
+   */
+  async rejectAction(userId: string, actionId: string, reason?: string): Promise<boolean> {
+    const res = await query(
+      `UPDATE public.pending_actions
+       SET status = 'cancelled', error_message = $3, updated_at = now()
+       WHERE id = $1 AND user_id = $2 AND status = 'waiting_for_approval'`,
+      [actionId, userId, reason || "Cancelled by user"]
+    );
+
+    const success = (res.rowCount ?? 0) > 0;
+    if (success) {
+      await this.logAuditEvent(actionId, userId, "rejected", "user", { reason });
+      logger.info("Pending action rejected/cancelled", { actionId, userId });
+    }
+    return success;
+  }
+
+  private async logAuditEvent(
+    actionId: string,
+    userId: string,
+    eventType: string,
+    actor: "user" | "system" | "agent",
+    metadata: Record<string, unknown> = {},
+    dbClient?: { query: (text: string, params: unknown[]) => Promise<unknown> }
+  ): Promise<void> {
+    try {
+      const runner = dbClient || { query };
+      await runner.query(
+        `INSERT INTO public.action_audit_log (action_id, user_id, event_type, actor, metadata)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [actionId, userId, eventType, actor, JSON.stringify(metadata)]
+      );
+    } catch (err) {
+      logger.warn("Failed recording action audit log event", { actionId, eventType, err });
+    }
+  }
+}
+
+export const approvalService = new ApprovalService();

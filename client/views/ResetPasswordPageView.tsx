@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Input } from "@/client/components/ui/Input";
 import { Button } from "@/client/components/ui/Button";
+import { apiClient } from "@/client/services/api-client";
 import { Sparkles, CheckCircle } from "lucide-react";
 
 export function ResetPasswordPageView() {
@@ -18,17 +19,7 @@ export function ResetPasswordPageView() {
     setIsLoading(true);
 
     try {
-      const res = await fetch("/api/v1/auth/reset-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || "Failed to process reset request");
-      }
-
+      await apiClient.resetPassword(email);
       setSubmitted(true);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "An unexpected error occurred");

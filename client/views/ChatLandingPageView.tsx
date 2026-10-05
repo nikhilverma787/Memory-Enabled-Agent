@@ -3,39 +3,36 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { MessageComposer } from "@/client/components/chat/MessageComposer";
+import { apiClient } from "@/client/services/api-client";
 import { Sparkles, Code, Database, Brain, ArrowRight } from "lucide-react";
 
 export function ChatLandingPageView() {
   const router = useRouter();
   const [isStarting, setIsStarting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handleStartMessage = async (messageText: string) => {
     try {
       setIsStarting(true);
-      // Create session
-      const createRes = await fetch("/api/v1/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "New chat" }),
-      });
-      const data = await createRes.json();
-      if (data.session) {
-        // Send initial message to newly created session
-        const clientTurnId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `turn-${Date.now()}`;
-        await fetch("/api/v1/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionId: data.session.id,
-            clientTurnId,
-            message: messageText,
-          }),
-        });
+      setErrorMessage(null);
+      const clientTurnId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `turn-${Date.now()}`;
 
-        router.push(`/chat/${data.session.id}`);
+      // Atomic creation: session and initial turn processed together
+      const { session } = await apiClient.createSessionWithInitialTurn("New chat", {
+        message: messageText,
+        clientTurnId,
+      });
+
+      if (session?.id) {
+        router.push(`/chat/${session.id}`);
       }
-    } catch (err) {
+    } catch (err: unknown) {
       console.error("Failed to start chat session:", err);
+      const msg = err instanceof Error ? err.message : "Failed to start chat session";
+      setErrorMessage(msg);
     } finally {
       setIsStarting(false);
     }
@@ -104,6 +101,17 @@ export function ChatLandingPageView() {
 
       {/* Center-bottom composer */}
       <div className="max-w-3xl w-full mx-auto">
+        {errorMessage && (
+          <div className="mb-3 px-4 py-2.5 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-xs flex items-center justify-between">
+            <span>{errorMessage}</span>
+            <button
+              onClick={() => setErrorMessage(null)}
+              className="text-red-400 hover:text-red-200 ml-2"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <MessageComposer
           onSendMessage={handleStartMessage}
           disabled={isStarting}

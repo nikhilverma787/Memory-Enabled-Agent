@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { Plus, Search, Brain, User, LogOut, PanelLeftClose, Sparkles } from "lucide-react";
 import type { Session } from "@/lib/db/queries/sessions";
 import { SessionList } from "./SessionList";
+import { apiClient } from "@/client/services/api-client";
 
 export interface SessionSidebarProps {
   sessions: Session[];
@@ -28,12 +29,7 @@ export const SessionSidebar: FC<SessionSidebarProps> = ({
   const handleNewChat = async () => {
     try {
       setIsCreating(true);
-      const res = await fetch("/api/v1/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "New chat" }),
-      });
-      const data = await res.json();
+      const data = await apiClient.createSession("New chat");
       if (data.session) {
         await onRefreshSessions();
         router.push(`/chat/${data.session.id}`);
@@ -48,11 +44,7 @@ export const SessionSidebar: FC<SessionSidebarProps> = ({
 
   const handleRename = async (id: string, newTitle: string) => {
     try {
-      await fetch(`/api/v1/sessions/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: newTitle }),
-      });
+      await apiClient.updateSession(id, { title: newTitle });
       await onRefreshSessions();
     } catch (err) {
       console.error("Failed to rename session:", err);
@@ -62,11 +54,7 @@ export const SessionSidebar: FC<SessionSidebarProps> = ({
   const handleArchive = async (id: string, currentStatus: string) => {
     try {
       const nextStatus = currentStatus === "archived" ? "active" : "archived";
-      await fetch(`/api/v1/sessions/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      });
+      await apiClient.updateSession(id, { status: nextStatus });
       await onRefreshSessions();
     } catch (err) {
       console.error("Failed to archive/unarchive session:", err);
@@ -75,9 +63,7 @@ export const SessionSidebar: FC<SessionSidebarProps> = ({
 
   const handleDelete = async (id: string) => {
     try {
-      await fetch(`/api/v1/sessions/${id}`, {
-        method: "DELETE",
-      });
+      await apiClient.deleteSession(id);
       await onRefreshSessions();
       if (activeSessionId === id) {
         router.push("/chat");
@@ -89,7 +75,7 @@ export const SessionSidebar: FC<SessionSidebarProps> = ({
 
   const handleLogout = async () => {
     try {
-      await fetch("/api/v1/auth/logout", { method: "POST" });
+      await apiClient.logout();
       router.push("/login");
     } catch (err) {
       console.error("Logout failed:", err);

@@ -5,9 +5,9 @@ dotenv.config({ path: ".env.local" });
 import { query, closeDbPool } from "@/lib/db/client";
 import { createSessionForUser } from "@/lib/db/queries/sessions";
 import { createMemoryForUser, listMemoriesForUser } from "@/lib/db/queries/memories";
-import { getAgentRuntime, AgentRuntime } from "@/lib/agent/runtime";
-import { getToolRegistry, ToolRegistry } from "@/lib/agent/tools/registry";
-import { getToolExecutor, ToolExecutor } from "@/lib/agent/tools/executor";
+import { AgentRuntime } from "@/lib/agent/runtime";
+import { getToolRegistry } from "@/lib/agent/tools/registry";
+import { getToolExecutor } from "@/lib/agent/tools/executor";
 import { MockLLMProvider } from "@/lib/llm/providers/mock";
 import { LLMRouter } from "@/lib/llm/router";
 import { ProviderRegistry } from "@/lib/llm/registry";
@@ -181,10 +181,11 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
       assistantMessage: "Understood! I will use Python and PostgreSQL.",
     });
 
-    expect(job.status).toBe("pending");
+    expect(job).not.toBeNull();
+    expect(job!.status).toBe("pending");
 
     // 2. Process job via BackgroundWorker
-    const workerRes = await backgroundWorker.processPendingJobs(10);
+    const workerRes = await backgroundWorker.processPendingJobs(50);
     expect(workerRes.processed).toBeGreaterThanOrEqual(1);
 
     // 3. Verify memory was created and persisted in public.memories

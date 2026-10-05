@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from "react";
 import type { Memory, MemoryCategory } from "@/lib/db/queries/memories";
 import { MemoryList } from "@/client/components/memory/MemoryList";
 import { Spinner } from "@/client/components/ui/Spinner";
+import { apiClient } from "@/client/services/api-client";
 
 export function MemorySettingsPageView() {
   const [memories, setMemories] = useState<Memory[]>([]);
@@ -12,11 +13,8 @@ export function MemorySettingsPageView() {
   const fetchMemories = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await fetch("/api/v1/memories");
-      if (res.ok) {
-        const data = await res.json();
-        setMemories(data.memories || []);
-      }
+      const data = await apiClient.listMemories();
+      setMemories((data.memories as unknown as Memory[]) || []);
     } catch (err) {
       console.error("Failed to load memories:", err);
     } finally {
@@ -29,36 +27,17 @@ export function MemorySettingsPageView() {
   }, [fetchMemories]);
 
   const handleAdd = async (content: string, category: MemoryCategory) => {
-    const res = await fetch("/api/v1/memories", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, category }),
-    });
-    if (!res.ok) {
-      throw new Error("Failed to create memory");
-    }
+    await apiClient.createMemory({ content, category });
     await fetchMemories();
   };
 
   const handleEdit = async (id: string, content: string, category: MemoryCategory) => {
-    const res = await fetch(`/api/v1/memories/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content, category }),
-    });
-    if (!res.ok) {
-      throw new Error("Failed to update memory");
-    }
+    await apiClient.updateMemory(id, { content, category });
     await fetchMemories();
   };
 
   const handleDelete = async (id: string) => {
-    const res = await fetch(`/api/v1/memories/${id}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) {
-      throw new Error("Failed to delete memory");
-    }
+    await apiClient.deleteMemory(id);
     await fetchMemories();
   };
 

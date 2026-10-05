@@ -7,6 +7,15 @@ export interface MockProviderOptions {
   simulateLatencyMs?: number;
   failWithCode?: ProviderErrorCode;
   failUntilAttempt?: number;
+  customHandler?: (input: GenerateInput, attempt: number) => Promise<GenerateResult | null> | GenerateResult | null;
+  toolCalls?: Array<{
+    id: string;
+    type: "function";
+    function: {
+      name: string;
+      arguments: string;
+    };
+  }>;
 }
 
 export class MockLLMProvider implements LLMProvider {
@@ -48,6 +57,13 @@ export class MockLLMProvider implements LLMProvider {
           this.options.failWithCode === "TIMEOUT" || this.options.failWithCode === "RATE_LIMIT" || this.options.failWithCode === "SERVER_ERROR",
           500
         );
+      }
+    }
+
+    if (this.options.customHandler) {
+      const customRes = await this.options.customHandler(input, this.attemptCount);
+      if (customRes) {
+        return customRes;
       }
     }
 
