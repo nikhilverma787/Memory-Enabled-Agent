@@ -74,7 +74,7 @@ flowchart TD
 1. **Production-Ready LangGraph.js Agent Engine**:
    - Strongly typed `StateGraph` with channels for objective, constraints, messages, steps, tool observations, status, and approval.
    - Autonomous ReAct decision cycles (`Understand -> Decide -> Act -> Observe -> Evaluate -> Complete`).
-   - 16 registered tools: `gmail_search_emails`, `gmail_get_email`, `gmail_get_thread`, `gmail_create_draft`, `gmail_send_email`, `gmail_get_labels`, `gmail_archive_email`, `gmail_trash_email`, `gmail_mark_read`, `gmail_mark_unread`, `retrieve_memories`, `search_conversation_history`, `get_user_context`, `manage_memory`, `list_sessions`, and `calculate`.
+   - 18 registered tools: `gmail_search_emails`, `gmail_get_email`, `gmail_get_thread`, `gmail_create_draft`, `gmail_update_draft`, `gmail_delete_draft`, `gmail_send_email`, `gmail_get_labels`, `gmail_archive_email`, `gmail_trash_email`, `gmail_mark_read`, `gmail_mark_unread`, `retrieve_memories`, `search_conversation_history`, `get_user_context`, `manage_memory`, `list_sessions`, and `calculate`.
    - Argument validation with Zod schemas, tenant permission boundaries, and 10s execution timeouts (`AbortSignal`).
    - Loop prevention guardrail (`maxSteps: 5`, `timeoutMs: 60s`) and complete audit trail in `public.tool_executions`.
    - ACID-backed execution checkpointing in `public.agent_checkpoints` allowing resumption and human approval interruption.
@@ -95,9 +95,12 @@ flowchart TD
    - Polling worker using `FOR UPDATE SKIP LOCKED` for concurrency safety.
    - Automatically extracts enduring user preferences from completed turns and retries transient failures with exponential backoff ($2\text{s}, 8\text{s}, 32\text{s}$).
 
-5. **Model Context Protocol (MCP JSON-RPC 2.0)**:
-   - Exposes tools to external IDEs (Claude Desktop, Cursor) at `POST /api/v1/mcp`.
-   - Adheres to Anthropic MCP Specification `2024-11-05`.
+5. **Dual Model Context Protocol (MCP) Architecture**:
+   - **MCP Server (`POST /api/v1/mcp`)**: Exposes tools to external AI clients (Claude Desktop, Cursor) adhering to the Anthropic MCP Specification `2024-11-05` (JSON-RPC 2.0).
+   - **Memory & Retrieval MCP Tools**: `retrieve_memories` (semantic user facts), `search_conversation_history` (dense pgvector search), `get_user_context` (session context), and `manage_memory` (fact lifecycle).
+   - **Utility & Navigation MCP Tools**: `list_sessions` (dialogue threads) and `calculate` (deterministic math).
+   - **External Integration MCP Tools**: 12 Gmail tools (search, read, draft lifecycle, triage, and send with Human-in-the-Loop approval).
+   - **Outbound MCP Client Adapter**: Enables the internal agent to dynamically connect to third-party MCP servers with trusted multi-tenant context forwarding (`X-User-Id`, `X-Session-Id`).
 
 ---
 
