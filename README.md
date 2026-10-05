@@ -95,12 +95,11 @@ flowchart TD
    - Polling worker using `FOR UPDATE SKIP LOCKED` for concurrency safety.
    - Automatically extracts enduring user preferences from completed turns and retries transient failures with exponential backoff ($2\text{s}, 8\text{s}, 32\text{s}$).
 
-5. **Dual Model Context Protocol (MCP) Architecture**:
-   - **MCP Server (`POST /api/v1/mcp`)**: Exposes tools to external AI clients (Claude Desktop, Cursor) adhering to the Anthropic MCP Specification `2024-11-05` (JSON-RPC 2.0).
-   - **Memory & Retrieval MCP Tools**: `retrieve_memories` (semantic user facts), `search_conversation_history` (dense pgvector search), `get_user_context` (session context), and `manage_memory` (fact lifecycle).
-   - **Utility & Navigation MCP Tools**: `list_sessions` (dialogue threads) and `calculate` (deterministic math).
-   - **External Integration MCP Tools**: 12 Gmail tools (search, read, draft lifecycle, triage, and send with Human-in-the-Loop approval).
-   - **Outbound MCP Client Adapter**: Enables the internal agent to dynamically connect to third-party MCP servers with trusted multi-tenant context forwarding (`X-User-Id`, `X-Session-Id`).
+5. **Model Context Protocol (MCP) & Integrated Tools**:
+   - **Standard MCP Endpoint (`POST /api/v1/mcp`)**: Exposes tools via JSON-RPC 2.0 to external AI clients (Claude Desktop, Cursor) with multi-tenant context forwarding (`X-User-Id`, `X-Session-Id`).
+   - **Memory & Retrieval Tools**: `retrieve_memories` (semantic user facts), `search_conversation_history` (dense pgvector search), `get_user_context` (session context), and `manage_memory` (fact lifecycle).
+   - **Utility & Navigation Tools**: `list_sessions` (dialogue threads) and `calculate` (deterministic math).
+   - **Gmail Integration Tools**: Search, read, draft lifecycle, and triage, with email sending secured by Human-in-the-Loop approval and SHA-256 tamper verification.
 
 ---
 
