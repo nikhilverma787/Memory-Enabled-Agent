@@ -5,6 +5,15 @@ import { apiSuccess } from "@/lib/api/responses";
 
 export const GET = withApiHandler(async (req: Request) => {
   const user = await requireUser(req);
-  const authUrl = gmailOAuth.getAuthorizationUrl(user.id);
-  return apiSuccess({ url: authUrl });
+  const { url, nonce } = await gmailOAuth.createAuthorizationUrl(user.id);
+
+  const response = apiSuccess({ url });
+  response.cookies.set("gmail_oauth_nonce", nonce, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: 600,
+    path: "/",
+  });
+  return response;
 });

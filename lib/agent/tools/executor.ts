@@ -66,7 +66,9 @@ export class ToolExecutor {
       const parsed = tool.validationSchema.safeParse(args);
       if (!parsed.success) {
         const durationMs = Date.now() - start;
-        const errorMsg = parsed.error.errors.map((e) => `${e.path.join(".")}: ${e.message}`).join(", ");
+        const errorMsg = parsed.error.errors
+          .map((e) => `${e.path.join(".")}: ${e.message}`)
+          .join(", ");
         const result: ToolExecutionResult = {
           toolName,
           status: "rejected",
@@ -94,7 +96,38 @@ export class ToolExecutor {
       }
     }
 
-    // 4. Time-bounded Execution Sandbox
+    // 4. Human-in-the-Loop Approval Boundary (enforced at executor across ALL entry points: graph & MCP)
+    if (tool.requiresApproval && !context.approvedActionId) {
+      const { approvalService } = await import("@/lib/agent/approval/approval-service");
+      const action = await approvalService.createPendingAction({
+        userId: context.userId,
+        sessionId: context.sessionId,
+        actionType: tool.approvalActionType || tool.name,
+        payload: {
+          to: typeof args.to === "string" ? args.to : "",
+          subject: typeof args.subject === "string" ? args.subject : tool.name,
+          body: typeof args.body === "string" ? args.body : JSON.stringify(args),
+          ...args,
+        },
+      });
+      const durationMs = Date.now() - start;
+      const result: ToolExecutionResult = {
+        toolName,
+        status: "rejected",
+        args,
+        result: {
+          status: "waiting_for_approval",
+          actionId: action.id,
+          contentHash: action.content_hash,
+        },
+        error: `APPROVAL_REQUIRED:${action.id}`,
+        durationMs,
+      };
+      await this.recordAudit(context, result);
+      return result;
+    }
+
+    // 5. Time-bounded Execution Sandbox
     const controller = new AbortController();
     const timeoutHandle = setTimeout(() => controller.abort(), effectiveTimeout);
 
@@ -151,7 +184,8 @@ export class ToolExecutor {
     context: ToolExecutionContext,
     result: ToolExecutionResult
   ): Promise<void> {
-    const validUserId = context.userId && context.userId.trim() !== "" ? context.userId.trim() : null;
+    const validUserId =
+      context.userId && context.userId.trim() !== "" ? context.userId.trim() : null;
     if (!validUserId) {
       // tool_executions table requires non-null user_id foreign key
       return;

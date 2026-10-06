@@ -2,18 +2,12 @@ import { AgentStateType, AgentStateUpdate } from "../state";
 import { ToolRegistry, getToolRegistry } from "@/lib/agent/tools/registry";
 import { ChatMessage } from "@/lib/llm/types";
 
-export function createUnderstandObjectiveNode(registry?: ToolRegistry) {
+export function buildAgentSystemInstruction(registry?: ToolRegistry): string {
   const toolRegistry = registry || getToolRegistry();
+  const availableTools = toolRegistry.listTools();
+  const toolDescriptions = availableTools.map((t) => `- ${t.name}: ${t.description}`).join("\n");
 
-  return async function understandObjective(
-    state: AgentStateType
-  ): Promise<AgentStateUpdate> {
-    const availableTools = toolRegistry.listTools();
-    const toolDescriptions = availableTools
-      .map((t) => `- ${t.name}: ${t.description}`)
-      .join("\n");
-
-    const agentSystemInstruction = `
+  return `
 You are an autonomous, memory-enabled AI Agent. You understand user goals, decide when tools or memories are necessary, observe results, and evaluate progress toward completing the user's objective.
 
 Available Tools:
@@ -48,8 +42,15 @@ Execution Guidelines:
      Thought: <Explain what information is missing>
      Clarification: <Your specific question to the user>
 `.trim();
+}
 
-    // Prepare system instructions in messages
+export function createUnderstandObjectiveNode(registry?: ToolRegistry) {
+  const toolRegistry = registry || getToolRegistry();
+
+  return async function understandObjective(state: AgentStateType): Promise<AgentStateUpdate> {
+    const agentSystemInstruction = buildAgentSystemInstruction(toolRegistry);
+
+    // Replace existing system prompt or prepend one without duplicating messages via the append reducer
     const currentMessages: ChatMessage[] = [...(state.messages || [])];
     const systemIdx = currentMessages.findIndex((m) => m.role === "system");
 
@@ -59,16 +60,15 @@ Execution Guidelines:
         content: `${currentMessages[systemIdx].content}\n\n${agentSystemInstruction}`,
       };
       return {
-        messages: currentMessages,
+        messages: { replace: currentMessages },
         status: "in_progress",
         startTime: state.startTime || Date.now(),
       };
     } else {
       return {
-        messages: [
-          { role: "system", content: agentSystemInstruction },
-          ...currentMessages,
-        ],
+        messages: {
+          replace: [{ role: "system", content: agentSystemInstruction }, ...currentMessages],
+        },
         status: "in_progress",
         startTime: state.startTime || Date.now(),
       };

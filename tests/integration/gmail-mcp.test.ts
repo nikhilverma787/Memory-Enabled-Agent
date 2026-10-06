@@ -7,7 +7,7 @@ import {
   verifyOAuthState,
   hashCanonicalPayload,
 } from "@/lib/security/encryption";
-import { gmailOAuth } from "@/lib/integrations/gmail/gmail-oauth";
+import { gmailOAuth, createMockOAuthTokenExchanger } from "@/lib/integrations/gmail/gmail-oauth";
 import { approvalService } from "@/lib/agent/approval/approval-service";
 import { getToolRegistry } from "@/lib/agent/tools/registry";
 import { getToolExecutor } from "@/lib/agent/tools/executor";
@@ -23,7 +23,10 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
     await query(`DELETE FROM public.action_audit_log WHERE user_id IN ($1, $2)`, [userA, userB]);
     await query(`DELETE FROM public.pending_actions WHERE user_id IN ($1, $2)`, [userA, userB]);
     await query(`DELETE FROM public.user_integrations WHERE user_id IN ($1, $2)`, [userA, userB]);
-    await query(`DELETE FROM public.users WHERE id IN ($1, $2) OR email IN ('usera-gmail-test@example.com', 'userb-gmail-test@example.com')`, [userA, userB]);
+    await query(
+      `DELETE FROM public.users WHERE id IN ($1, $2) OR email IN ('usera-gmail-test@example.com', 'userb-gmail-test@example.com')`,
+      [userA, userB]
+    );
 
     // Seed users
     await query(
@@ -33,9 +36,10 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       [userA, userB]
     );
 
-    // Register Gmail tools
+    // Register Gmail tools and inject test OAuth token exchanger
     const registry = getToolRegistry();
     registry.registerGmailTools();
+    gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("usera-gmail@gmail.com"));
   });
 
   afterAll(async () => {
@@ -98,8 +102,8 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
   });
 
   describe("2. Gmail OAuth Connection & Multi-Tenant Isolation", () => {
-    it("should generate OAuth consent URL with CSRF state and required scopes", () => {
-      const authUrl = gmailOAuth.getAuthorizationUrl(userA);
+    it("should generate OAuth consent URL with CSRF state and required scopes", async () => {
+      const { url: authUrl } = await gmailOAuth.createAuthorizationUrl(userA);
       expect(authUrl).toContain("accounts.google.com/o/oauth2/v2/auth");
       expect(authUrl).toContain("state=");
       expect(authUrl).toContain("gmail.send");
@@ -108,8 +112,11 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
     });
 
     it("should exchange code, encrypt credentials, and save user integration", async () => {
-      const state = generateOAuthState(userA);
-      const exchangeResult = await gmailOAuth.exchangeCodeForTokens("mock-auth-code-12345", state);
+      const { state, nonce } = await gmailOAuth.createAuthorizationUrl(userA);
+      const exchangeResult = await gmailOAuth.exchangeCodeForTokens("mock-auth-code-12345", state, {
+        expectedUserId: userA,
+        expectedNonce: nonce,
+      });
 
       expect(exchangeResult.userId).toBe(userA);
       expect(exchangeResult.email).toContain("@gmail.com");
@@ -136,8 +143,13 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       expect(statusB.status).toBe("not_connected");
 
       // Connecting User B with independent credentials
-      const stateB = generateOAuthState(userB);
-      await gmailOAuth.exchangeCodeForTokens("mock-auth-code-67890", stateB);
+      gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("userb-gmail@gmail.com"));
+      const { state: stateB, nonce: nonceB } = await gmailOAuth.createAuthorizationUrl(userB);
+      await gmailOAuth.exchangeCodeForTokens("mock-auth-code-67890", stateB, {
+        expectedUserId: userB,
+        expectedNonce: nonceB,
+      });
+      gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("usera-gmail@gmail.com"));
 
       const statusBConnected = await gmailOAuth.getConnectionStatus(userB);
       expect(statusBConnected.connected).toBe(true);
@@ -157,8 +169,11 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       expect(statusAfter.status).toBe("disconnected");
 
       // Reconnect User A for subsequent tests
-      const state = generateOAuthState(userA);
-      await gmailOAuth.exchangeCodeForTokens("mock-auth-code-reconnect", state);
+      const { state, nonce } = await gmailOAuth.createAuthorizationUrl(userA);
+      await gmailOAuth.exchangeCodeForTokens("mock-auth-code-reconnect", state, {
+        expectedUserId: userA,
+        expectedNonce: nonce,
+      });
     });
   });
 
@@ -173,7 +188,10 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       );
 
       expect(result.status).toBe("success");
-      const data = result.result as { count: number; messages: Array<{ snippet: string; sender: string }> };
+      const data = result.result as {
+        count: number;
+        messages: Array<{ snippet: string; sender: string }>;
+      };
       expect(data.count).toBeGreaterThanOrEqual(1);
       expect(data.messages[0].snippet).toContain("[Untrusted Email Content");
       expect(data.messages[0].snippet).toContain("[/Untrusted Email Content]");
@@ -187,14 +205,10 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       );
       expect(emailResult.status).toBe("success");
       const emailData = emailResult.result as { subject: string; bodyText: string };
-      expect(emailData.subject).toBe("Project Status Sync");
+      expect(emailData.subject).toContain("Project Status Sync");
       expect(emailData.bodyText).toContain("[Untrusted Email Content");
 
-      const labelsResult = await executor.executeTool(
-        "gmail_get_labels",
-        {},
-        { userId: userA }
-      );
+      const labelsResult = await executor.executeTool("gmail_get_labels", {}, { userId: userA });
       expect(labelsResult.status).toBe("success");
       const labelsData = labelsResult.result as { count: number };
       expect(labelsData.count).toBeGreaterThan(0);
@@ -268,9 +282,9 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
     });
 
     it("should reject approval attempts by unauthorized users (Multi-Tenant Protection)", async () => {
-      await expect(
-        approvalService.approveAndExecuteAction(userB, pendingActionId)
-      ).rejects.toThrow("Action not found or unauthorized");
+      await expect(approvalService.approveAndExecuteAction(userB, pendingActionId)).rejects.toThrow(
+        "Action not found or unauthorized"
+      );
     });
 
     it("should reject approval if content hash has been tampered with", async () => {
@@ -297,9 +311,9 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
     });
 
     it("should prevent duplicate sends / replay attacks on already sent actions", async () => {
-      await expect(
-        approvalService.approveAndExecuteAction(userA, pendingActionId)
-      ).rejects.toThrow("Action cannot be approved because current status is 'sent'");
+      await expect(approvalService.approveAndExecuteAction(userA, pendingActionId)).rejects.toThrow(
+        "Action cannot be approved because current status is 'sent'"
+      );
     });
 
     it("should handle action rejection / cancellation cleanly", async () => {
@@ -309,7 +323,11 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
         payload: { to: "cancel@example.com", subject: "Never mind", body: "Discard" },
       });
 
-      const rejected = await approvalService.rejectAction(userA, actionToCancel.id, "User decided not to send");
+      const rejected = await approvalService.rejectAction(
+        userA,
+        actionToCancel.id,
+        "User decided not to send"
+      );
       expect(rejected).toBe(true);
 
       const action = await approvalService.getAction(userA, actionToCancel.id);
@@ -379,14 +397,17 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
 
       // Approve the action via REST API
       const { POST: approvePost } = await import("@/app/api/v1/actions/[id]/approve/route");
-      const approveReq = new Request(`http://localhost:3000/api/v1/actions/${data.actionId}/approve`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${userAToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ contentHash: data.contentHash }),
-      });
+      const approveReq = new Request(
+        `http://localhost:3000/api/v1/actions/${data.actionId}/approve`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${userAToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ contentHash: data.contentHash }),
+        }
+      );
 
       const approveRes = await approvePost(approveReq, {
         params: Promise.resolve({ id: data.actionId }),

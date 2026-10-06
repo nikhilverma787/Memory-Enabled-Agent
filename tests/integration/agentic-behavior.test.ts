@@ -23,15 +23,30 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
 
   beforeAll(async () => {
     // Clean up test data
-    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userIdAlice, userIdBob]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userIdAlice, userIdBob]);
 
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'agent_alice2@example.com'), ($2, 'agent_bob2@example.com')", [userIdAlice, userIdBob]);
+    await query(
+      "INSERT INTO public.users (id, email) VALUES ($1, 'agent_alice2@example.com'), ($2, 'agent_bob2@example.com')",
+      [userIdAlice, userIdBob]
+    );
 
     const sessA = await createSessionForUser(userIdAlice, "Alice Agentic Session");
     sessionAlice = sessA.id;
@@ -40,18 +55,32 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userIdAlice, userIdBob]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userIdAlice, userIdBob]);
     await closeDbPool();
   });
 
   // Helper to build isolated AgentRuntime with custom MockLLM responses
-  function createTestRuntime(customHandler?: Parameters<MockLLMProvider["setOptions"]>[0]["customHandler"]) {
+  function createTestRuntime(
+    customHandler?: Parameters<MockLLMProvider["setOptions"]>[0]["customHandler"]
+  ) {
     const mockProvider = new MockLLMProvider({ customHandler });
     const registry = new ProviderRegistry();
     registry.register(mockProvider);
@@ -99,14 +128,16 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
           model: "mock-model",
           usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
           latencyMs: 5,
-          toolCalls: [{
-            id: "call-mem-1",
-            type: "function",
-            function: {
-              name: "retrieve_memories",
-              arguments: JSON.stringify({ query: "TypeScript" }),
+          toolCalls: [
+            {
+              id: "call-mem-1",
+              type: "function",
+              function: {
+                name: "retrieve_memories",
+                arguments: JSON.stringify({ query: "TypeScript" }),
+              },
             },
-          }],
+          ],
         };
       }
       return {
@@ -137,7 +168,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
     const runtime = createTestRuntime((input, attempt) => {
       if (attempt === 1) {
         return {
-          content: 'Thought: User is asking about a past discussion. I should search cross-session history.\nAction: search_conversation_history\nAction Input: {"query":"microservice architecture"}',
+          content:
+            'Thought: User is asking about a past discussion. I should search cross-session history.\nAction: search_conversation_history\nAction Input: {"query":"microservice architecture"}',
           provider: "mock-provider",
           model: "mock-model",
           usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
@@ -145,7 +177,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
         };
       }
       return {
-        content: "Final Answer: In our previous session, you decided to use Go and PostgreSQL for the microservice.",
+        content:
+          "Final Answer: In our previous session, you decided to use Go and PostgreSQL for the microservice.",
         provider: "mock-provider",
         model: "mock-model",
         usage: { inputTokens: 50, outputTokens: 20, totalTokens: 70 },
@@ -184,7 +217,10 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
             {
               id: "call-mem-2",
               type: "function",
-              function: { name: "retrieve_memories", arguments: JSON.stringify({ query: "database" }) },
+              function: {
+                name: "retrieve_memories",
+                arguments: JSON.stringify({ query: "database" }),
+              },
             },
           ],
         };
@@ -202,7 +238,9 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
       userId: userIdAlice,
       sessionId: sessionAlice,
       message: "Calculate 128*2 and check my database memories",
-      contextMessages: [{ role: "user", content: "Calculate 128*2 and check my database memories" }],
+      contextMessages: [
+        { role: "user", content: "Calculate 128*2 and check my database memories" },
+      ],
     });
 
     expect(result.toolsUsed).toContain("calculate");
@@ -217,7 +255,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
       const lastMsg = input.messages[input.messages.length - 1].content;
       if (attempt === 1) {
         return {
-          content: 'Thought: First calculate base quantity.\nAction: calculate\nAction Input: {"expression":"10 * 5"}',
+          content:
+            'Thought: First calculate base quantity.\nAction: calculate\nAction Input: {"expression":"10 * 5"}',
           provider: "mock-provider",
           model: "mock-model",
           usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
@@ -228,7 +267,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
         // Last message contains Observation: {"expression":"10 * 5","result":50}
         expect(lastMsg).toContain("50");
         return {
-          content: 'Thought: Observation shows base is 50. Now add 25.\nAction: calculate\nAction Input: {"expression":"50 + 25"}',
+          content:
+            'Thought: Observation shows base is 50. Now add 25.\nAction: calculate\nAction Input: {"expression":"50 + 25"}',
           provider: "mock-provider",
           model: "mock-model",
           usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 },
@@ -263,7 +303,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
       const lastMsg = input.messages[input.messages.length - 1].content;
       if (attempt === 1) {
         return {
-          content: 'Thought: Evaluating calculation.\nAction: calculate\nAction Input: {"expression":"invalid_syntax ** ??"}',
+          content:
+            'Thought: Evaluating calculation.\nAction: calculate\nAction Input: {"expression":"invalid_syntax ** ??"}',
           provider: "mock-provider",
           model: "mock-model",
           usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
@@ -272,7 +313,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
       }
       expect(lastMsg).toContain("Error");
       return {
-        content: "Final Answer: The mathematical expression was invalid because it contained non-arithmetic symbols.",
+        content:
+          "Final Answer: The mathematical expression was invalid because it contained non-arithmetic symbols.",
         provider: "mock-provider",
         model: "mock-model",
         usage: { inputTokens: 50, outputTokens: 20, totalTokens: 70 },
@@ -295,7 +337,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
   // 7. Insufficient information: agent asks for clarification instead of inventing facts
   it("Test 7: Insufficient information - agent asks for clarification rather than hallucinating", async () => {
     const runtime = createTestRuntime(() => ({
-      content: "Thought: The request to deploy lacks the target environment.\nClarification: Would you like to deploy to staging or production?",
+      content:
+        "Thought: The request to deploy lacks the target environment.\nClarification: Would you like to deploy to staging or production?",
       provider: "mock-provider",
       model: "mock-model",
       usage: { inputTokens: 20, outputTokens: 25, totalTokens: 45 },
@@ -319,7 +362,8 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
     const runtime = createTestRuntime((input, attempt) => {
       if (attempt === 1) {
         return {
-          content: 'Thought: Calculating answer.\nAction: calculate\nAction Input: {"expression":"16 * 16"}',
+          content:
+            'Thought: Calculating answer.\nAction: calculate\nAction Input: {"expression":"16 * 16"}',
           provider: "mock-provider",
           model: "mock-model",
           usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
@@ -372,7 +416,10 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
       userMessage: "I prefer MySQL for database management",
     });
 
-    const initial = await listMemoriesForUser(userIdAlice, { status: "active", key: "pref_database" });
+    const initial = await listMemoriesForUser(userIdAlice, {
+      status: "active",
+      key: "pref_database",
+    });
     expect(initial.length).toBe(1);
     expect(initial[0].content).toContain("MySQL");
 
@@ -384,7 +431,10 @@ describe("Autonomous Conversational AI Agent Core Behavior Verification", () => 
     });
 
     // 3. Verify exactly 1 active memory for pref_database, and old one is superseded
-    const active = await listMemoriesForUser(userIdAlice, { status: "active", key: "pref_database" });
+    const active = await listMemoriesForUser(userIdAlice, {
+      status: "active",
+      key: "pref_database",
+    });
     expect(active.length).toBe(1);
     expect(active[0].content).toContain("PostgreSQL");
 

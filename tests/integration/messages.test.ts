@@ -7,6 +7,7 @@ import { createSessionForUser, deleteSessionForUser } from "@/lib/db/queries/ses
 import {
   insertUserMessage,
   insertAssistantMessage,
+  initializeChatTurnMessages,
   listMessagesForSession,
   getMessageByTurnId,
 } from "@/lib/db/queries/messages";
@@ -18,7 +19,9 @@ describe("Message Persistence and History", () => {
   beforeAll(async () => {
     await query("DELETE FROM public.sessions WHERE user_id = $1", [userId]);
     await query("DELETE FROM public.users WHERE id = $1", [userId]);
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'msgtest@example.com')", [userId]);
+    await query("INSERT INTO public.users (id, email) VALUES ($1, 'msgtest@example.com')", [
+      userId,
+    ]);
 
     const session = await createSessionForUser(userId, "Persistence Test Session");
     sessionId = session.id;
@@ -75,9 +78,7 @@ describe("Message Persistence and History", () => {
   });
 
   it("should enforce unique constraint on client_turn_id per session", async () => {
-    await expect(
-      insertUserMessage(sessionId, "Duplicate turn", "turn-001")
-    ).rejects.toThrow();
+    await expect(insertUserMessage(sessionId, "Duplicate turn", "turn-001")).rejects.toThrow();
   });
 
   it("should cascade delete messages when session is deleted", async () => {
@@ -87,5 +88,33 @@ describe("Message Persistence and History", () => {
 
     const msgs = await listMessagesForSession(userId, tempSession.id);
     expect(msgs.length).toBe(0);
+  });
+
+  it("should order initializeChatTurnMessages pairs user-then-assistant in both asc and desc+reverse", async () => {
+    const orderSession = await createSessionForUser(userId, "Turn Ordering Session");
+    for (let i = 0; i < 6; i++) {
+      const { userMessage, assistantMessage } = await initializeChatTurnMessages(
+        orderSession.id,
+        `Question ${i}`,
+        `order-turn-${i}`,
+        "mock",
+        "mock-model"
+      );
+      expect(new Date(assistantMessage.created_at).getTime()).toBeGreaterThan(
+        new Date(userMessage.created_at).getTime()
+      );
+    }
+
+    const ascMsgs = await listMessagesForSession(userId, orderSession.id, 50, 0, "asc");
+    const descReversed = [
+      ...(await listMessagesForSession(userId, orderSession.id, 50, 0, "desc")),
+    ].reverse();
+
+    for (let i = 0; i < 6; i++) {
+      expect(ascMsgs[i * 2].role).toBe("user");
+      expect(ascMsgs[i * 2 + 1].role).toBe("assistant");
+      expect(descReversed[i * 2].role).toBe("user");
+      expect(descReversed[i * 2 + 1].role).toBe("assistant");
+    }
   });
 });

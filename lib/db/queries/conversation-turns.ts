@@ -1,6 +1,7 @@
 import { query } from "@/lib/db/client";
 import { getEmbeddingService } from "@/lib/retrieval/embeddings";
 import { getEnv } from "@/lib/env";
+import { logger } from "@/lib/observability/logger";
 
 export interface ConversationTurn {
   id: string;
@@ -70,7 +71,8 @@ export async function indexConversationTurn(input: IndexTurnInput): Promise<stri
 
   const searchableContent = formatSearchableContent(userContent, assistantContent);
   const embeddingService = getEmbeddingService();
-  
+  const expectedDims = embeddingService.getDimensions();
+
   let embedding: number[] | null = null;
   let lastError: string | null = null;
 
@@ -78,19 +80,20 @@ export async function indexConversationTurn(input: IndexTurnInput): Promise<stri
     embedding = await embeddingService.generateEmbedding(searchableContent);
   } catch (err: unknown) {
     const rawError = err instanceof Error ? err.message : String(err);
-    // Safe diagnostic error: truncate and avoid logging sensitive contents
     lastError = rawError.slice(0, 300);
-    console.warn("Inline embedding generation encountered error, recording turn as failed:", lastError);
+    logger.warn("Inline embedding generation encountered error, recording turn as failed", {
+      lastError,
+    });
     embedding = null;
   }
 
-  const isSuccessful = Array.isArray(embedding) && embedding.length === 1536;
+  const isSuccessful = Array.isArray(embedding) && embedding.length === expectedDims;
   const configuredModel = embeddingService.getModelName?.() || getEnv().EMBEDDING_MODEL;
   const embeddingModel = isSuccessful ? configuredModel : null;
   const status: "completed" | "failed" = isSuccessful ? "completed" : "failed";
 
   if (!isSuccessful && !lastError) {
-    lastError = "Embedding service returned null or non-1536 vector";
+    lastError = `Embedding service returned null or non-${expectedDims}d vector`;
   }
 
   try {
@@ -126,49 +129,26 @@ export async function indexConversationTurn(input: IndexTurnInput): Promise<stri
       ]
     );
 
-    return res.rows[0]?.id || null;
+    const turnId = res.rows[0]?.id || null;
+    if (turnId && status === "failed" && getEnv().EMBEDDING_PROVIDER !== "none") {
+      import("@/lib/jobs/queue")
+        .then(({ enqueueBackgroundJob }) =>
+          enqueueBackgroundJob(
+            userId,
+            "turn_indexing",
+            { turnId, content: searchableContent },
+            0,
+            `turn-index-${turnId}`
+          )
+        )
+        .catch(() => {});
+    }
+
+    return turnId;
   } catch (err) {
-    console.warn("Failed to persist conversation turn into database:", err);
+    logger.warn("Failed to persist conversation turn into database", { error: String(err) });
     return null;
   }
-}
-
-/**
- * Restartable, bounded batch backfill for native vectors.
- */
-export async function backfillNativeVectors(batchSize = 100): Promise<{ converted: number; skipped: number; failed: number }> {
-  const rows = await query<{ id: string; embedding: number[] }>(
-    `SELECT id, embedding
-     FROM public.conversation_turns
-     WHERE embedding IS NOT NULL
-       AND embedding_vec IS NULL
-     LIMIT $1`,
-    [batchSize]
-  );
-
-  let converted = 0;
-  let skipped = 0;
-  let failed = 0;
-
-  for (const row of rows.rows) {
-    if (!row.embedding || row.embedding.length !== 1536) {
-      skipped++;
-      continue;
-    }
-    try {
-      await query(
-        `UPDATE public.conversation_turns
-         SET embedding_vec = $1::float8[]::vector, updated_at = now()
-         WHERE id = $2`,
-        [row.embedding, row.id]
-      );
-      converted++;
-    } catch {
-      failed++;
-    }
-  }
-
-  return { converted, skipped, failed };
 }
 
 export interface SearchCrossSessionInput {
@@ -188,14 +168,9 @@ export interface SearchCrossSessionInput {
 export async function searchCrossSessionTurns(
   input: SearchCrossSessionInput
 ): Promise<CrossSessionTurnExcerpt[]> {
-  const {
-    userId,
-    currentMessage,
-    currentSessionId,
-    limit = 3,
-  } = input;
+  const { userId, currentMessage, currentSessionId, limit = 3 } = input;
 
-  const defaultThreshold = Number(process.env.CROSS_SESSION_SIMILARITY_THRESHOLD) || 0.50;
+  const defaultThreshold = Number(process.env.CROSS_SESSION_SIMILARITY_THRESHOLD) || 0.5;
   const relevanceThreshold = input.relevanceThreshold ?? defaultThreshold;
 
   const trimmed = currentMessage.trim();
@@ -206,7 +181,9 @@ export async function searchCrossSessionTurns(
   try {
     queryVector = await embeddingService.generateEmbedding(trimmed);
   } catch (err) {
-    console.warn("Query vector embedding generation failed, proceeding to keyword search:", err);
+    logger.warn("Query vector embedding generation failed, proceeding to keyword search", {
+      error: String(err),
+    });
     queryVector = null;
   }
 
@@ -214,16 +191,32 @@ export async function searchCrossSessionTurns(
   if (queryVector && queryVector.length > 0) {
     const currentModel = embeddingService.getModelName?.() || getEnv().EMBEDDING_MODEL;
     const params: unknown[] = [queryVector, userId, currentModel, relevanceThreshold, limit];
-    
+
     let sessionFilter = "";
     if (currentSessionId) {
       params.push(currentSessionId);
       sessionFilter = `AND ct.session_id != $${params.length}`;
     }
 
-    // 1A. Primary: Native pgvector <=> operator with HNSW index
+    // 1A. Primary: Native pgvector <=> operator via HNSW-friendly CTE (single sort key in inner query)
     try {
       const nativeVectorSql = `
+        WITH hnsw_candidates AS (
+          SELECT
+            ct.id,
+            ct.user_id,
+            ct.session_id,
+            ct.user_message_id,
+            ct.assistant_message_id,
+            ct.status,
+            ct.embedding_model,
+            ct.created_at,
+            (ct.embedding_vec <=> $1::float8[]::vector) AS similarity_distance
+          FROM public.conversation_turns ct
+          WHERE ct.embedding_vec IS NOT NULL
+          ORDER BY ct.embedding_vec <=> $1::float8[]::vector
+          LIMIT ($5::int * 8)
+        )
         SELECT
           ct.id AS "turnId",
           ct.session_id AS "sessionId",
@@ -233,17 +226,16 @@ export async function searchCrossSessionTurns(
           um.created_at AS "userCreatedAt",
           am.created_at AS "assistantCreatedAt",
           ct.created_at AS "createdAt",
-          (ct.embedding_vec <=> $1::float8[]::vector) AS "similarityDistance"
-        FROM public.conversation_turns ct
+          ct.similarity_distance AS "similarityDistance"
+        FROM hnsw_candidates ct
         JOIN public.sessions s ON s.id = ct.session_id
         JOIN public.messages um ON um.id = ct.user_message_id
         JOIN public.messages am ON am.id = ct.assistant_message_id
         WHERE ct.user_id = $2
           AND ct.status = 'completed'
-          AND ct.embedding_vec IS NOT NULL
           AND ct.embedding_model = $3
           ${sessionFilter}
-          AND (ct.embedding_vec <=> $1::float8[]::vector) <= $4
+          AND ct.similarity_distance <= $4
         ORDER BY "similarityDistance" ASC, ct.created_at DESC, ct.id ASC
         LIMIT $5
       `;
@@ -253,7 +245,9 @@ export async function searchCrossSessionTurns(
         return nativeResult.rows.map((r) => ({ ...r, retrievalMethod: "native_vector" }));
       }
     } catch (nativeErr) {
-      console.warn("Native pgvector search failed, proceeding to controlled custom fallback:", nativeErr);
+      logger.warn("Native pgvector search failed, proceeding to controlled custom fallback", {
+        error: String(nativeErr),
+      });
     }
 
     // 1B. Controlled Fallback: Custom PL/pgSQL cosine_distance on float8[]
@@ -288,11 +282,11 @@ export async function searchCrossSessionTurns(
         return fallbackResult.rows.map((r) => ({ ...r, retrievalMethod: "custom_vector" }));
       }
     } catch (fallbackErr) {
-      console.warn("Custom float8 fallback vector search failed:", fallbackErr);
+      logger.warn("Custom float8 fallback vector search failed", { error: String(fallbackErr) });
     }
   }
 
-  // 2. Keyword / Full-Text Search Fallback
+  // 2. Keyword / Full-Text Search Fallback (GIN index-compatible websearch_to_tsquery + to_tsquery)
   const keywords = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
@@ -302,7 +296,7 @@ export async function searchCrossSessionTurns(
   if (keywords.length === 0) return [];
 
   const orQuery = keywords.join(" | ");
-  const params: unknown[] = [userId, orQuery, keywords, limit];
+  const params: unknown[] = [userId, orQuery, trimmed, limit];
   let sessionFilter = "";
   if (currentSessionId) {
     params.push(currentSessionId);
@@ -331,10 +325,7 @@ export async function searchCrossSessionTurns(
         ${sessionFilter}
         AND (
           to_tsvector('english', ct.searchable_content) @@ to_tsquery('english', $2)
-          OR EXISTS (
-            SELECT 1 FROM unnest($3::text[]) AS kw
-            WHERE ct.searchable_content ILIKE '%' || kw || '%'
-          )
+          OR to_tsvector('english', ct.searchable_content) @@ websearch_to_tsquery('english', $3)
         )
       ORDER BY rank DESC, ct.created_at DESC, ct.id ASC
       LIMIT $4
@@ -343,7 +334,7 @@ export async function searchCrossSessionTurns(
     const ftsResult = await query<CrossSessionTurnExcerpt>(ftsSql, params);
     return ftsResult.rows.map((r) => ({ ...r, retrievalMethod: "keyword" }));
   } catch (err) {
-    console.warn("Keyword fallback search failed:", err);
+    logger.warn("Keyword fallback search failed", { error: String(err) });
     return [];
   }
 }

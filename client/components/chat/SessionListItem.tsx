@@ -32,7 +32,10 @@ export const SessionListItem: FC<SessionListItemProps> = ({
 
   if (isEditing) {
     return (
-      <form onSubmit={handleSaveRename} className="flex items-center gap-1 px-2.5 py-1.5 bg-[#212121] rounded-lg border border-white/10">
+      <form
+        onSubmit={handleSaveRename}
+        className="flex items-center gap-1 px-2.5 py-1.5 bg-[#212121] rounded-lg border border-white/10"
+      >
         <input
           type="text"
           value={title}
@@ -98,7 +101,9 @@ export const SessionListItem: FC<SessionListItemProps> = ({
             }
           }}
           className={`p-1 rounded transition-colors ${
-            isDeleting ? "text-red-400 font-bold bg-red-950/40" : "text-zinc-400 hover:text-red-400 hover:bg-zinc-800"
+            isDeleting
+              ? "text-red-400 font-bold bg-red-950/40"
+              : "text-zinc-400 hover:text-red-400 hover:bg-zinc-800"
           }`}
           title={isDeleting ? "Click again to confirm delete" : "Delete chat"}
         >

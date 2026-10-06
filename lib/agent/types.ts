@@ -6,6 +6,7 @@ export interface ToolExecutionContext {
   sessionId?: string;
   clientTurnId?: string;
   messageId?: string;
+  approvedActionId?: string;
   signal?: AbortSignal;
 }
 
@@ -19,6 +20,8 @@ export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unkno
   };
   validationSchema?: z.ZodType<TArgs>;
   requiresAuth?: boolean;
+  requiresApproval?: boolean;
+  approvalActionType?: string;
   isReadOnly?: boolean;
   handler: (context: ToolExecutionContext, args: TArgs) => Promise<TResult>;
 }
@@ -56,10 +59,13 @@ export interface AgentDecision {
   type: AgentDecisionType;
   thought?: string;
   response?: string;
+  usedNativeToolCalls?: boolean;
   toolCalls?: Array<{
     id?: string;
     name: string;
     arguments: Record<string, unknown>;
+    rawArguments?: string;
+    extra_content?: Record<string, unknown>;
   }>;
   clarificationQuestion?: string;
 }
@@ -71,7 +77,14 @@ export interface AgentExecutionState {
   toolsUsed: string[];
   completedActions: string[];
   observations: Array<{ toolName: string; result: unknown; isError?: boolean }>;
-  status: "in_progress" | "completed" | "needs_clarification" | "needs_approval" | "max_steps" | "timeout" | "error";
+  status:
+    | "in_progress"
+    | "completed"
+    | "needs_clarification"
+    | "needs_approval"
+    | "max_steps"
+    | "timeout"
+    | "error";
   remainingWork?: string;
 }
 
@@ -91,6 +104,7 @@ export interface AgentExecutionResult {
   finishReason: "stop" | "max_steps" | "timeout" | "error" | "clarification";
   usage: TokenUsage;
   latencyMs: number;
+  provider?: string;
+  model?: string;
   state?: AgentExecutionState;
 }
-

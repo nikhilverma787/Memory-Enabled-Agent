@@ -44,7 +44,10 @@ describe("Frontend ApiClient & Shared Contracts Architecture Suite", () => {
       status: 404,
       statusText: "Not Found",
       json: async () => ({
-        error: { code: "SESSION_NOT_FOUND", message: "Conversation session was deleted or does not exist" },
+        error: {
+          code: "SESSION_NOT_FOUND",
+          message: "Conversation session was deleted or does not exist",
+        },
       }),
     });
     globalThis.fetch = fetchMock;
@@ -92,9 +95,13 @@ describe("Frontend ApiClient & Shared Contracts Architecture Suite", () => {
   it("should create session with initial turn atomically via sessionService", async () => {
     const { sessionService } = await import("@/lib/modules/sessions/session.service");
 
-    const result = await sessionService.createSessionWithInitialTurn(testUserId, "Sprint Planning", {
-      message: "Please calculate 15 * 8",
-    });
+    const result = await sessionService.createSessionWithInitialTurn(
+      testUserId,
+      "Sprint Planning",
+      {
+        message: "Please calculate 15 * 8",
+      }
+    );
 
     expect(result.session).toBeDefined();
     expect(result.session.user_id).toBe(testUserId);

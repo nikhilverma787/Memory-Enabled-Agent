@@ -5,7 +5,11 @@ dotenv.config({ path: ".env.local" });
 import { query, closeDbPool } from "@/lib/db/client";
 import { createSessionForUser } from "@/lib/db/queries/sessions";
 import { createMemoryForUser, searchUserMemories } from "@/lib/db/queries/memories";
-import { insertUserMessage, insertAssistantMessage, listMessagesForSession } from "@/lib/db/queries/messages";
+import {
+  insertUserMessage,
+  insertAssistantMessage,
+  listMessagesForSession,
+} from "@/lib/db/queries/messages";
 import { searchUserHistory } from "@/lib/retrieval/history-search";
 import { buildConversationContext } from "@/lib/chat/context-builder";
 import { estimateTokens, estimateMessagesTokens } from "@/lib/chat/token-budget";
@@ -21,22 +25,37 @@ describe("LLM Retrieval Logic & Payload Inspector", () => {
 
   beforeAll(async () => {
     // Clean up test data
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [aliceUserId, bobUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [aliceUserId, bobUserId]
+    );
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [aliceUserId, bobUserId]);
 
     // Create users
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'alice@example.com'), ($2, 'bob@example.com')", [aliceUserId, bobUserId]);
+    await query(
+      "INSERT INTO public.users (id, email) VALUES ($1, 'alice@example.com'), ($2, 'bob@example.com')",
+      [aliceUserId, bobUserId]
+    );
 
     // 1. Create Alice's Long-Term Memories in PostgreSQL
-    await createMemoryForUser(aliceUserId, "Alice is an experienced TypeScript and PostgreSQL backend developer.");
-    await createMemoryForUser(aliceUserId, "Alice prefers concise code snippets with typed interfaces.");
+    await createMemoryForUser(
+      aliceUserId,
+      "Alice is an experienced TypeScript and PostgreSQL backend developer."
+    );
+    await createMemoryForUser(
+      aliceUserId,
+      "Alice prefers concise code snippets with typed interfaces."
+    );
 
     // 2. Create Alice's Past Session in PostgreSQL
     const pastSession = await createSessionForUser(aliceUserId, "PostgreSQL Index Optimization");
     alicePastSessionId = pastSession.id;
-    await insertUserMessage(alicePastSessionId, "How do I optimize database indexes for full-text search in PostgreSQL?");
+    await insertUserMessage(
+      alicePastSessionId,
+      "How do I optimize database indexes for full-text search in PostgreSQL?"
+    );
     await insertAssistantMessage(
       alicePastSessionId,
       "Use GIN indexes on to_tsvector('english', column_name) for fast full-text search queries.",
@@ -47,13 +66,24 @@ describe("LLM Retrieval Logic & Payload Inspector", () => {
     // 3. Create Bob's Private Session in PostgreSQL (to verify isolation)
     const bobSession = await createSessionForUser(bobUserId, "Bob's Secret Database Keys");
     bobPrivateSessionId = bobSession.id;
-    await insertUserMessage(bobPrivateSessionId, "Secret database keys and PostgreSQL full-text search credentials for Bob");
-    await insertAssistantMessage(bobPrivateSessionId, "Do not share these credentials with Alice.", "mock", "mock-model");
+    await insertUserMessage(
+      bobPrivateSessionId,
+      "Secret database keys and PostgreSQL full-text search credentials for Bob"
+    );
+    await insertAssistantMessage(
+      bobPrivateSessionId,
+      "Do not share these credentials with Alice.",
+      "mock",
+      "mock-model"
+    );
 
     // 4. Create Alice's Current Active Session
     const currentSession = await createSessionForUser(aliceUserId, "Current Architecture Chat");
     aliceCurrentSessionId = currentSession.id;
-    await insertUserMessage(aliceCurrentSessionId, "Hi! I am starting a new conversational AI project.");
+    await insertUserMessage(
+      aliceCurrentSessionId,
+      "Hi! I am starting a new conversational AI project."
+    );
     await insertAssistantMessage(
       aliceCurrentSessionId,
       "Welcome Alice! I am ready to help you build your conversational AI project.",
@@ -63,7 +93,10 @@ describe("LLM Retrieval Logic & Payload Inspector", () => {
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [aliceUserId, bobUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [aliceUserId, bobUserId]
+    );
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [aliceUserId, bobUserId]);
@@ -116,7 +149,9 @@ describe("LLM Retrieval Logic & Payload Inspector", () => {
 
     // 2. Content check: System message must include Alice's memories and past session excerpt
     expect(systemMessage.content).toContain("User Long-Term Memories:");
-    expect(systemMessage.content).toContain("Alice is an experienced TypeScript and PostgreSQL backend developer.");
+    expect(systemMessage.content).toContain(
+      "Alice is an experienced TypeScript and PostgreSQL backend developer."
+    );
     expect(systemMessage.content).toContain("Relevant Prior Conversations (from other sessions):");
     expect(systemMessage.content).toContain("GIN indexes");
 

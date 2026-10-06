@@ -1,5 +1,123 @@
+import { z } from "zod";
 import { ToolDefinition, ToolExecutionContext } from "../types";
 import { GMAIL_TOOLS } from "@/lib/modules/mcp/gmail-tools";
+
+/**
+ * Deterministic recursive-descent arithmetic parser (no eval / new Function).
+ * Supports +, -, *, /, %, ^ (right-associative), unary +/-, and parentheses.
+ */
+export function evaluateArithmeticExpression(expr: string): number {
+  const tokens: Array<{ type: "num"; value: number } | { type: "op"; value: string }> = [];
+  let i = 0;
+
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (/[0-9.]/.test(ch)) {
+      let numStr = "";
+      let dotCount = 0;
+      while (i < expr.length && /[0-9.]/.test(expr[i])) {
+        if (expr[i] === ".") dotCount++;
+        if (dotCount > 1) throw new Error("Invalid numeric literal in expression");
+        numStr += expr[i++];
+      }
+      const val = Number(numStr);
+      if (!Number.isFinite(val)) throw new Error("Invalid number in expression");
+      tokens.push({ type: "num", value: val });
+      continue;
+    }
+    if ("+-*/%^()".includes(ch)) {
+      tokens.push({ type: "op", value: ch });
+      i++;
+      continue;
+    }
+    throw new Error(`Unexpected character "${ch}" in mathematical expression`);
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpression(): number {
+    let left = parseTerm();
+    while (peek()?.type === "op" && (peek()?.value === "+" || peek()?.value === "-")) {
+      const op = consume().value;
+      const right = parseTerm();
+      left = op === "+" ? left + right : left - right;
+    }
+    return left;
+  }
+
+  function parseTerm(): number {
+    let left = parsePower();
+    while (
+      peek()?.type === "op" &&
+      (peek()?.value === "*" || peek()?.value === "/" || peek()?.value === "%")
+    ) {
+      const op = consume().value;
+      const right = parsePower();
+      if ((op === "/" || op === "%") && right === 0) {
+        throw new Error("Division by zero is not allowed");
+      }
+      left = op === "*" ? left * right : op === "/" ? left / right : left % right;
+    }
+    return left;
+  }
+
+  function parsePower(): number {
+    const base = parseUnary();
+    if (peek()?.type === "op" && peek()?.value === "^") {
+      consume();
+      const exp = parsePower(); // right-associative
+      return Math.pow(base, exp);
+    }
+    return base;
+  }
+
+  function parseUnary(): number {
+    if (peek()?.type === "op" && (peek()?.value === "+" || peek()?.value === "-")) {
+      const op = consume().value;
+      const val = parseUnary();
+      return op === "-" ? -val : val;
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): number {
+    const tok = peek();
+    if (!tok) throw new Error("Unexpected end of expression");
+    if (tok.type === "num") {
+      consume();
+      return tok.value;
+    }
+    if (tok.type === "op" && tok.value === "(") {
+      consume();
+      const val = parseExpression();
+      const close = consume();
+      if (!close || close.type !== "op" || close.value !== ")") {
+        throw new Error("Mismatched parentheses in expression");
+      }
+      return val;
+    }
+    throw new Error(`Unexpected token "${tok.value}" in expression`);
+  }
+
+  if (tokens.length === 0) {
+    throw new Error("Empty mathematical expression");
+  }
+
+  const result = parseExpression();
+  if (pos < tokens.length) {
+    throw new Error("Unexpected trailing tokens in expression");
+  }
+  if (!Number.isFinite(result)) {
+    throw new Error("Expression did not evaluate to a finite number");
+  }
+  return result;
+}
 
 export class ToolRegistry {
   private tools = new Map<string, ToolDefinition>();
@@ -24,11 +142,19 @@ export class ToolRegistry {
     name: string;
     description: string;
     inputSchema: ToolDefinition["inputSchema"];
+    annotations?: {
+      readOnlyHint?: boolean;
+      destructiveHint?: boolean;
+    };
   }> {
     return Array.from(this.tools.values()).map((t) => ({
       name: t.name,
       description: t.description,
       inputSchema: t.inputSchema,
+      annotations: {
+        readOnlyHint: Boolean(t.isReadOnly),
+        destructiveHint: Boolean(t.requiresApproval),
+      },
     }));
   }
 
@@ -36,16 +162,32 @@ export class ToolRegistry {
     // 1. Cross-Session History Search
     this.register({
       name: "search_conversation_history",
-      description: "Performs cross-session semantic vector and keyword search across past conversation turns.",
+      description:
+        "Performs cross-session semantic vector and keyword search across past conversation turns.",
+      isReadOnly: true,
       inputSchema: {
         type: "object",
         properties: {
-          query: { type: "string", description: "Search query or message to find semantically relevant history for." },
-          sessionId: { type: "string", description: "Optional current session ID to exclude from results." },
-          limit: { type: "number", description: "Maximum number of conversational turn excerpts to return (default: 5)." },
+          query: {
+            type: "string",
+            description: "Search query or message to find semantically relevant history for.",
+          },
+          sessionId: {
+            type: "string",
+            description: "Optional current session ID to exclude from results.",
+          },
+          limit: {
+            type: "number",
+            description: "Maximum number of conversational turn excerpts to return (default: 5).",
+          },
         },
         required: ["query"],
       },
+      validationSchema: z.object({
+        query: z.string().trim().min(1, "query is required"),
+        sessionId: z.string().optional(),
+        limit: z.number().int().min(1).max(20).optional(),
+      }),
       handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
         const query = String(args.query || "");
         const sessionId = args.sessionId ? String(args.sessionId) : ctx.sessionId;
@@ -65,15 +207,24 @@ export class ToolRegistry {
     // 2. Synthesized User Context
     this.register({
       name: "get_user_context",
-      description: "Retrieves synthesized context including active long-term memories and relevant past session history.",
+      description:
+        "Retrieves synthesized context including active long-term memories and relevant past session history.",
+      isReadOnly: true,
       inputSchema: {
         type: "object",
         properties: {
-          message: { type: "string", description: "The current user message to construct context for." },
+          message: {
+            type: "string",
+            description: "The current user message to construct context for.",
+          },
           sessionId: { type: "string", description: "Optional session ID." },
         },
         required: ["message"],
       },
+      validationSchema: z.object({
+        message: z.string().trim().min(1, "message is required"),
+        sessionId: z.string().optional(),
+      }),
       handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
         const message = String(args.message || "");
         const sessionId = args.sessionId ? String(args.sessionId) : ctx.sessionId;
@@ -97,7 +248,8 @@ export class ToolRegistry {
     // 3. Long-Term Memory Manager
     this.register({
       name: "manage_memory",
-      description: "Create, list, search, or delete long-term user memories with logical key deduplication.",
+      description:
+        "Create, list, search, or delete long-term user memories with logical key deduplication.",
       inputSchema: {
         type: "object",
         properties: {
@@ -106,8 +258,14 @@ export class ToolRegistry {
             enum: ["list", "create", "delete", "search"],
             description: "The memory action to perform.",
           },
-          content: { type: "string", description: "Content of the memory (required for 'create')." },
-          key: { type: "string", description: "Logical key for memory uniqueness and superseding (e.g. 'ui_theme')." },
+          content: {
+            type: "string",
+            description: "Content of the memory (required for 'create').",
+          },
+          key: {
+            type: "string",
+            description: "Logical key for memory uniqueness and superseding (e.g. 'ui_theme').",
+          },
           category: {
             type: "string",
             enum: ["global", "contextual"],
@@ -115,10 +273,22 @@ export class ToolRegistry {
           },
           memoryId: { type: "string", description: "Memory ID (required for 'delete')." },
           query: { type: "string", description: "Search query for 'search' action." },
-          supersede: { type: "boolean", description: "Whether to supersede an existing memory with the same key." },
+          supersede: {
+            type: "boolean",
+            description: "Whether to supersede an existing memory with the same key.",
+          },
         },
         required: ["action"],
       },
+      validationSchema: z.object({
+        action: z.enum(["list", "create", "delete", "search"]),
+        content: z.string().optional(),
+        key: z.string().optional(),
+        category: z.enum(["global", "contextual"]).optional(),
+        memoryId: z.string().optional(),
+        query: z.string().optional(),
+        supersede: z.boolean().optional(),
+      }),
       handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
         const action = String(args.action || "list");
         const { memoryService } = await import("@/lib/modules/memories/memory.service");
@@ -190,6 +360,7 @@ export class ToolRegistry {
     this.register({
       name: "list_sessions",
       description: "List recent conversation sessions for the authenticated user.",
+      isReadOnly: true,
       inputSchema: {
         type: "object",
         properties: {
@@ -197,6 +368,10 @@ export class ToolRegistry {
           offset: { type: "number", description: "Offset for pagination (default: 0)." },
         },
       },
+      validationSchema: z.object({
+        limit: z.number().int().min(1).max(50).optional(),
+        offset: z.number().int().min(0).optional(),
+      }),
       handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
         const limit = typeof args.limit === "number" ? Math.min(args.limit, 50) : 20;
         const offset = typeof args.offset === "number" ? args.offset : 0;
@@ -211,6 +386,7 @@ export class ToolRegistry {
     this.register({
       name: "calculate",
       description: "Evaluates a mathematical arithmetic expression safely without code execution.",
+      isReadOnly: true,
       inputSchema: {
         type: "object",
         properties: {
@@ -221,21 +397,19 @@ export class ToolRegistry {
         },
         required: ["expression"],
       },
+      validationSchema: z.object({
+        expression: z.string().trim().min(1, "expression is required"),
+      }),
       handler: async (_ctx: ToolExecutionContext, args: Record<string, unknown>) => {
         const expr = String(args.expression || "").trim();
-        // Allow only digits, whitespace, operators: +, -, *, /, %, (, ), ., ^
         if (!/^[0-9+\-*/%().\s^]+$/.test(expr)) {
-          throw new Error("Invalid characters in mathematical expression. Only basic arithmetic is permitted.");
+          throw new Error(
+            "Invalid characters in mathematical expression. Only basic arithmetic is permitted."
+          );
         }
 
         try {
-          // Safe AST/math parser using Function with clean arguments
-          const sanitized = expr.replace(/\^/g, "**");
-          const fn = new Function(`"use strict"; return (${sanitized});`);
-          const result = fn();
-          if (typeof result !== "number" || isNaN(result)) {
-            throw new Error("Expression did not evaluate to a valid number.");
-          }
+          const result = evaluateArithmeticExpression(expr);
           return { expression: expr, result };
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -247,13 +421,16 @@ export class ToolRegistry {
     // 6. Active Memory Retrieval Tool
     this.register({
       name: "retrieve_memories",
-      description: "Search and retrieve active long-term memories, user preferences, and project settings relevant to a topic.",
+      description:
+        "Search and retrieve active long-term memories, user preferences, and project settings relevant to a topic.",
+      isReadOnly: true,
       inputSchema: {
         type: "object",
         properties: {
           query: {
             type: "string",
-            description: "Query or topic to retrieve relevant memories for (e.g. 'database preferences' or 'project alpha').",
+            description:
+              "Query or topic to retrieve relevant memories for (e.g. 'database preferences' or 'project alpha').",
           },
           limit: {
             type: "number",
@@ -262,11 +439,16 @@ export class ToolRegistry {
         },
         required: ["query"],
       },
+      validationSchema: z.object({
+        query: z.string().trim().min(1, "query is required"),
+        limit: z.number().int().min(1).max(10).optional(),
+      }),
       handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
         const query = String(args.query || "").trim();
         const limit = typeof args.limit === "number" ? Math.min(args.limit, 10) : 5;
 
-        const { searchUserMemories, retrieveRelevantMemoriesForContext } = await import("@/lib/db/queries/memories");
+        const { searchUserMemories, retrieveRelevantMemoriesForContext } =
+          await import("@/lib/db/queries/memories");
         let memories = await searchUserMemories(ctx.userId, query, limit);
         if (memories.length === 0) {
           memories = await retrieveRelevantMemoriesForContext(ctx.userId, query, {
@@ -276,11 +458,20 @@ export class ToolRegistry {
         }
 
         // Project isolation guard: if query targets a specific distinct term (e.g. "Alpha", "Beta"), filter matching distinct items
-        const queryWords = query.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
-        const specificTerms = queryWords.filter((w) => !["project", "using", "uses", "with", "from", "that"].includes(w));
+        const queryWords = query
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((w) => w.length >= 3);
+        const specificTerms = queryWords.filter(
+          (w) => !["project", "using", "uses", "with", "from", "that"].includes(w)
+        );
         if (specificTerms.length > 0) {
           const refined = memories.filter((m) =>
-            specificTerms.some((term) => m.content.toLowerCase().includes(term) || (m.key && m.key.toLowerCase().includes(term)))
+            specificTerms.some(
+              (term) =>
+                m.content.toLowerCase().includes(term) ||
+                (m.key && m.key.toLowerCase().includes(term))
+            )
           );
           if (refined.length > 0) {
             memories = refined;

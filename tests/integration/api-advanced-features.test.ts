@@ -1,11 +1,15 @@
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { query } from "@/lib/db/client";
 import { POST as handleChatContext } from "@/app/api/v1/chat/context/route";
-import { GET as handleHistorySearchGet, POST as handleHistorySearchPost } from "@/app/api/v1/history/search/route";
+import {
+  GET as handleHistorySearchGet,
+  POST as handleHistorySearchPost,
+} from "@/app/api/v1/history/search/route";
 import { POST as handleMcpPost } from "@/app/api/v1/mcp/route";
 import { POST as handleMemoriesPost } from "@/app/api/v1/memories/route";
 import { PATCH as handleMemoryPatch } from "@/app/api/v1/memories/[memoryId]/route";
 import { GET as handleHealthGet } from "@/app/api/v1/health/route";
+import { GET as handleDiagnosticsGet } from "@/app/api/v1/admin/diagnostics/route";
 import { signDevToken } from "@/lib/auth/require-user";
 import { createSessionForUser } from "@/lib/db/queries/sessions";
 import { insertUserMessage, insertAssistantMessage } from "@/lib/db/queries/messages";
@@ -28,9 +32,15 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
   }
 
   beforeEach(async () => {
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [testUserId, otherUserId]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      testUserId,
+      otherUserId,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [testUserId, otherUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [testUserId, otherUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [testUserId, otherUserId]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [testUserId, otherUserId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [testUserId, otherUserId]);
 
@@ -41,28 +51,49 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [testUserId, otherUserId]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      testUserId,
+      otherUserId,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [testUserId, otherUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [testUserId, otherUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [testUserId, otherUserId]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [testUserId, otherUserId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [testUserId, otherUserId]);
   });
 
-  it("should return detailed health and readiness information from GET /api/health", async () => {
+  it("should return liveness on GET /api/v1/health and detailed diagnostics on authenticated GET /api/v1/admin/diagnostics", async () => {
     const res = await handleHealthGet();
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.status).toBe("healthy");
     expect(data.ready).toBe(true);
-    expect(data.services.database.status).toBe("connected");
-    expect(data.services.database.pgvector).toBeDefined();
-    expect(data.services.llm).toBeDefined();
-    expect(data.services.embeddings).toBeDefined();
+    expect(data.services).toBeUndefined();
+
+    const unauthDiag = await handleDiagnosticsGet(
+      new Request("http://localhost/api/v1/admin/diagnostics")
+    );
+    expect(unauthDiag.status).toBe(401);
+
+    const diagReq = createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET");
+    const diagRes = await handleDiagnosticsGet(diagReq);
+    expect(diagRes.status).toBe(200);
+    const diagData = await diagRes.json();
+    expect(diagData.services.database.status).toBe("connected");
+    expect(diagData.services.database.pgvector).toBeDefined();
+    expect(diagData.services.llm).toBeDefined();
+    expect(diagData.services.embeddings).toBeDefined();
   });
 
   it("should return complete conversation-exchanges with accurate original timestamps in history search", async () => {
     const session = await createSessionForUser(testUserId, "History Verification Session");
-    const userMsg = await insertUserMessage(session.id, "Explain Docker containerization", "turn-hist-1");
+    const userMsg = await insertUserMessage(
+      session.id,
+      "Explain Docker containerization",
+      "turn-hist-1"
+    );
     const assistantMsg = await insertAssistantMessage(
       session.id,
       "Docker packages applications into containers with OS virtualization.",
@@ -85,7 +116,10 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
     });
 
     // Test GET /api/history/search
-    const getReq = createAuthedRequest("http://localhost/api/v1/history/search?query=Docker+containers&limit=1", "GET");
+    const getReq = createAuthedRequest(
+      "http://localhost/api/v1/history/search?query=Docker+containers&limit=1",
+      "GET"
+    );
     const getRes = await handleHistorySearchGet(getReq);
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
@@ -94,11 +128,15 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
     expect(getData.excerpts.length).toBe(2);
     expect(getData.excerpts[0].role).toBe("user");
     expect(getData.excerpts[0].content).toContain("Docker containerization");
-    expect(new Date(getData.excerpts[0].createdAt).toISOString()).toBe(new Date(userMsg.created_at).toISOString());
+    expect(new Date(getData.excerpts[0].createdAt).toISOString()).toBe(
+      new Date(userMsg.created_at).toISOString()
+    );
 
     expect(getData.excerpts[1].role).toBe("assistant");
     expect(getData.excerpts[1].content).toContain("Docker packages applications");
-    expect(new Date(getData.excerpts[1].createdAt).toISOString()).toBe(new Date(assistantMsg.created_at).toISOString());
+    expect(new Date(getData.excerpts[1].createdAt).toISOString()).toBe(
+      new Date(assistantMsg.created_at).toISOString()
+    );
 
     // Test POST /api/history/search
     const postReq = createAuthedRequest("http://localhost/api/v1/history/search", "POST", {
@@ -182,11 +220,17 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
 
     // 5. PATCH with supersede: true
     const activeMemoryId = supersedeData.memory.id;
-    const patchReq = createAuthedRequest(`http://localhost/api/v1/memories/${activeMemoryId}`, "PATCH", {
-      content: "Prefer Hybrid Cloud with On-Prem fallback",
-      supersede: true,
+    const patchReq = createAuthedRequest(
+      `http://localhost/api/v1/memories/${activeMemoryId}`,
+      "PATCH",
+      {
+        content: "Prefer Hybrid Cloud with On-Prem fallback",
+        supersede: true,
+      }
+    );
+    const patchRes = await handleMemoryPatch(patchReq, {
+      params: Promise.resolve({ memoryId: activeMemoryId }),
     });
-    const patchRes = await handleMemoryPatch(patchReq, { params: Promise.resolve({ memoryId: activeMemoryId }) });
     expect(patchRes.status).toBe(200);
     const patchData = await patchRes.json();
     expect(patchData.superseded).toBe(true);
@@ -263,7 +307,11 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
 
   it("should retrieve failed-embedding turns using Full-Text Search fallback", async () => {
     const session = await createSessionForUser(testUserId, "FTS Resilience Session");
-    const userMsg = await insertUserMessage(session.id, "PostgreSQL query optimization with EXPLAIN ANALYZE", "turn-fts-fail-1");
+    const userMsg = await insertUserMessage(
+      session.id,
+      "PostgreSQL query optimization with EXPLAIN ANALYZE",
+      "turn-fts-fail-1"
+    );
     const assistantMsg = await insertAssistantMessage(
       session.id,
       "Use EXPLAIN ANALYZE to inspect query plans and verify index usage.",

@@ -46,6 +46,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
   const [hasMore, setHasMore] = useState(false);
   const [totalMessages, setTotalMessages] = useState(0);
   const [isSending, setIsSending] = useState(false);
+  const [streamingStatus, setStreamingStatus] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isNotFound, setIsNotFound] = useState(false);
 
@@ -116,7 +117,10 @@ export const ChatWindow: FC<ChatWindowProps> = ({
     setErrorBanner(null);
     setIsSending(true);
 
-    const clientTurnId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `turn-${Date.now()}`;
+    const clientTurnId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `turn-${Date.now()}`;
 
     // Optimistically add user message
     const optimisticUserMessage: Message = {
@@ -135,13 +139,45 @@ export const ChatWindow: FC<ChatWindowProps> = ({
       created_at: new Date().toISOString(),
     };
 
+    const streamingAssistantId = `stream-${Date.now()}`;
+    const streamingAssistantMessage: Message = {
+      id: streamingAssistantId,
+      session_id: sessionId,
+      role: "assistant",
+      content: "",
+      provider: null,
+      model: null,
+      request_id: null,
+      status: "pending",
+      api_metadata: {},
+      client_turn_id: null,
+      parent_message_id: optimisticUserMessage.id,
+      embedding_model: null,
+      created_at: new Date().toISOString(),
+    };
+
     setMessages((prev) => [...prev, optimisticUserMessage]);
+    setStreamingStatus("Analyzing request...");
 
     try {
-      const data = (await apiClient.sendChatMessage({
+      const data = (await apiClient.sendChatMessageStream({
         sessionId,
         clientTurnId,
         message: text,
+        onStatus: (_stage, detail) => {
+          if (detail) setStreamingStatus(detail);
+        },
+        onDelta: (chunk) => {
+          setMessages((prev) => {
+            const exists = prev.some((m) => m.id === streamingAssistantId);
+            if (!exists) {
+              return [...prev, { ...streamingAssistantMessage, content: chunk }];
+            }
+            return prev.map((m) =>
+              m.id === streamingAssistantId ? { ...m, content: m.content + chunk } : m
+            );
+          });
+        },
       })) as unknown as ChatResponseData;
 
       if (!data || !data.userMessage || !data.assistantMessage) {
@@ -186,7 +222,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
       };
 
       setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUserMessage.id),
+        ...prev.filter((m) => m.id !== optimisticUserMessage.id && m.id !== streamingAssistantId),
         savedUserMsg,
         savedAssistantMsg,
       ]);
@@ -198,10 +234,11 @@ export const ChatWindow: FC<ChatWindowProps> = ({
       }
     } catch (err: unknown) {
       console.error("Chat turn error:", err);
-      const msg = err instanceof Error ? err.message : "Failed to get AI response. Your message was saved.";
+      const msg =
+        err instanceof Error ? err.message : "Failed to get AI response. Your message was saved.";
       setErrorBanner(msg);
       setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUserMessage.id),
+        ...prev.filter((m) => m.id !== optimisticUserMessage.id && m.id !== streamingAssistantId),
         {
           ...optimisticUserMessage,
           id: `saved-${Date.now()}`,
@@ -223,6 +260,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
         },
       ]);
     } finally {
+      setStreamingStatus(null);
       setIsSending(false);
     }
   };
@@ -256,7 +294,7 @@ export const ChatWindow: FC<ChatWindowProps> = ({
         {isSending && (
           <div className="flex items-center gap-2 text-xs text-zinc-400">
             <Spinner size="sm" />
-            <span>Thinking...</span>
+            <span>{streamingStatus || "Thinking..."}</span>
           </div>
         )}
       </header>

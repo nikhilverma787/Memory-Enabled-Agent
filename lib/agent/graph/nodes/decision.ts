@@ -3,14 +3,17 @@ import { ToolRegistry, getToolRegistry } from "@/lib/agent/tools/registry";
 import { LLMRouter, getLLMRouter } from "@/lib/llm/router";
 import { parseAgentDecision } from "@/lib/agent/decision";
 import { logger } from "@/lib/observability/logger";
+import {
+  compactMessagesForModelBudget,
+  estimateToolsTokens,
+  getTokenBudgetConfigForModel,
+} from "@/lib/chat/token-budget";
 
 export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) {
   const toolRegistry = registry || getToolRegistry();
   const llmRouter = router || getLLMRouter();
 
-  return async function agentDecision(
-    state: AgentStateType
-  ): Promise<AgentStateUpdate> {
+  return async function agentDecision(state: AgentStateType): Promise<AgentStateUpdate> {
     const now = Date.now();
     const elapsed = now - (state.startTime || now);
 
@@ -26,7 +29,10 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
 
     // Step limit check
     if (state.currentStep >= state.maxSteps) {
-      logger.warn("Agent reached max steps", { currentStep: state.currentStep, maxSteps: state.maxSteps });
+      logger.warn("Agent reached max steps", {
+        currentStep: state.currentStep,
+        maxSteps: state.maxSteps,
+      });
       return {
         status: "max_steps",
         finishReason: "max_steps",
@@ -48,13 +54,22 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
       },
     }));
 
+    // Re-check model context budget on every step and compact old observations if needed
+    const toolsTokens = estimateToolsTokens(providerTools);
+    const budgetConfig = getTokenBudgetConfigForModel();
+    const boundedMessages = compactMessagesForModelBudget(
+      state.messages,
+      toolsTokens,
+      budgetConfig
+    );
+
     logger.debug("Agent invoking LLM decision in LangGraph", {
       currentStep: state.currentStep,
-      messageCount: state.messages.length,
+      messageCount: boundedMessages.length,
     });
 
     const response = await llmRouter.generate({
-      messages: state.messages,
+      messages: boundedMessages,
       maxOutputTokens: 800,
       temperature: 0.1,
       tools: providerTools,
@@ -65,6 +80,8 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
     return {
       currentDecision: decision,
       currentStep: state.currentStep + 1,
+      lastProvider: response.provider,
+      lastModel: response.model,
       usage: response.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
     };
   };

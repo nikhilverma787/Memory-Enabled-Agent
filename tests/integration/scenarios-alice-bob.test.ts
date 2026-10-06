@@ -17,17 +17,17 @@ import {
   searchCrossSessionTurns,
   indexConversationTurn,
 } from "@/lib/db/queries/conversation-turns";
-import {
-  setEmbeddingServiceForTest,
-  MockEmbeddingProvider,
-} from "@/lib/retrieval/embeddings";
+import { setEmbeddingServiceForTest, MockEmbeddingProvider } from "@/lib/retrieval/embeddings";
 
 describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
   const aliceId = "99991111-9999-9999-9999-111111111111";
   const bobId = "99992222-9999-9999-9999-222222222222";
 
   beforeAll(async () => {
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [aliceId, bobId]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      aliceId,
+      bobId,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [aliceId, bobId]);
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [aliceId, bobId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [aliceId, bobId]);
@@ -39,7 +39,10 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [aliceId, bobId]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      aliceId,
+      bobId,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [aliceId, bobId]);
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [aliceId, bobId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [aliceId, bobId]);
@@ -116,7 +119,9 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
 
     const sessionBMessages = contextB.filter((m) => m.role === "assistant" || m.role === "user");
     // Should NOT have the Stripe webhook handler from Session A in direct messages
-    const hasStripeDirect = sessionBMessages.some((m) => m.content.includes("Stripe webhook handler"));
+    const hasStripeDirect = sessionBMessages.some((m) =>
+      m.content.includes("Stripe webhook handler")
+    );
     expect(hasStripeDirect).toBe(false);
 
     // But should include Alice's contextual memory regarding pool maximum 20
@@ -148,7 +153,9 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
     expect(hasPreviousQuestion).toBe(true);
 
     // Current message appears exactly once
-    const currentMsgCount = context.filter((m) => m.content === "And what is the max lifetime?").length;
+    const currentMsgCount = context.filter(
+      (m) => m.content === "And what is the max lifetime?"
+    ).length;
     expect(currentMsgCount).toBe(1);
   });
 
@@ -243,7 +250,11 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
   it("Scenario 8: Retrieval and provider failure resilience", async () => {
     // 1. If embedding generation fails, indexing records status = 'failed'
     setEmbeddingServiceForTest({ getDimensions: () => 1536, generateEmbedding: async () => null });
-    const userMsg = await insertUserMessage(aliceSessionB, "Temporary test query", "turn-fail-test");
+    const userMsg = await insertUserMessage(
+      aliceSessionB,
+      "Temporary test query",
+      "turn-fail-test"
+    );
     const asstMsg = await insertAssistantMessage(
       aliceSessionB,
       "Temporary test answer",
@@ -297,18 +308,14 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
 
   it("Scenario 9: Topic-specific contextual memory relevance without leaking unrelated memories", async () => {
     // Topic A: PostgreSQL database pool
-    await createMemoryForUser(
-      aliceId,
-      "PostgreSQL database pool maximum 20 clients",
-      { category: "contextual" }
-    );
+    await createMemoryForUser(aliceId, "PostgreSQL database pool maximum 20 clients", {
+      category: "contextual",
+    });
 
     // Topic B: Redis cache TTL
-    await createMemoryForUser(
-      aliceId,
-      "Redis cache cluster TTL expiration 3600 seconds",
-      { category: "contextual" }
-    );
+    await createMemoryForUser(aliceId, "Redis cache cluster TTL expiration 3600 seconds", {
+      category: "contextual",
+    });
 
     const sessionA = await createSessionForUser(aliceId, "Database Query Session");
 

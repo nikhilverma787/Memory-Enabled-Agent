@@ -2,6 +2,7 @@ import { requireUser } from "@/lib/auth/require-user";
 import { approvalService } from "@/lib/agent/approval/approval-service";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
+import { ApiError } from "@/lib/api/api-error";
 
 export const POST = withApiHandler(async (req: Request, context: unknown) => {
   const user = await requireUser(req);
@@ -11,9 +12,15 @@ export const POST = withApiHandler(async (req: Request, context: unknown) => {
   let contentHash: string | undefined;
   try {
     const body = (await req.json()) as { contentHash?: string };
-    contentHash = body?.contentHash;
+    contentHash = typeof body?.contentHash === "string" ? body.contentHash.trim() : undefined;
   } catch {
-    // Body is optional
+    throw ApiError.badRequest(
+      "Invalid JSON body; contentHash is required for approval confirmation"
+    );
+  }
+
+  if (!contentHash) {
+    throw ApiError.badRequest("contentHash is required for approval confirmation");
   }
 
   const result = await approvalService.approveAndExecuteAction(user.id, id, contentHash);

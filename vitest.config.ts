@@ -12,11 +12,14 @@ export default defineConfig({
     environment: "node",
     globals: true,
     setupFiles: [],
-    include: ["tests/unit/**/*.test.ts", "tests/integration/**/*.test.ts"],
+    include: ["tests/unit/**/*.test.{ts,tsx}", "tests/integration/**/*.test.ts"],
     env: {
       LLM_PROVIDER: "mock",
       EMBEDDING_PROVIDER: "mock",
       NODE_ENV: "test",
+      AUTH_SECRET: "vitest-local-auth-secret-key-minimum-32-bytes",
+      DEV_AUTH_SECRET: "vitest-local-auth-secret-key-minimum-32-bytes",
+      ENCRYPTION_SECRET: "vitest-local-encryption-secret-min-32-bytes",
     },
   },
   resolve: {

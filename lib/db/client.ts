@@ -1,5 +1,6 @@
 import { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
 import { getEnv } from "@/lib/env";
+import { logger } from "@/lib/observability/logger";
 
 let pool: Pool | null = null;
 
@@ -14,7 +15,9 @@ export function getDbPool(): Pool {
     });
 
     pool.on("error", (err) => {
-      console.error("Unexpected error on idle PostgreSQL client", err);
+      logger.error("Unexpected error on idle PostgreSQL client", {
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
     });
   }
   return pool;
@@ -30,11 +33,21 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
     const res = await p.query<T>(text, params);
     const duration = Date.now() - start;
     if (process.env.DEBUG_SQL) {
-      console.log("Executed query", { text, duration, rows: res.rowCount });
+      logger.debug("Executed query", { durationMs: duration, rows: res.rowCount });
     }
     return res;
-  } catch (error) {
-    console.error("Database query failed", { text, error });
+  } catch (error: unknown) {
+    const pgCode =
+      error && typeof error === "object" && "code" in error
+        ? String((error as { code: unknown }).code)
+        : undefined;
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    if (pgCode === "23505") {
+      // Unique-constraint races (idempotent turns, active memory dedup) are handled by callers
+      logger.debug("Unique constraint conflict handled by caller", { pgCode, errorMessage });
+    } else {
+      logger.error("Database query failed", { pgCode, errorMessage });
+    }
     throw error;
   }
 }

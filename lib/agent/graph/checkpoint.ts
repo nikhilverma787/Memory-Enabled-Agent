@@ -71,7 +71,8 @@ export class PostgresCheckpointSaver extends BaseCheckpointSaver {
       }
 
       const row = res.rows[0];
-      const checkpoint = typeof row.checkpoint === "string" ? JSON.parse(row.checkpoint) : row.checkpoint;
+      const checkpoint =
+        typeof row.checkpoint === "string" ? JSON.parse(row.checkpoint) : row.checkpoint;
       const metadata = typeof row.metadata === "string" ? JSON.parse(row.metadata) : row.metadata;
 
       // Fetch pending writes
@@ -163,7 +164,8 @@ export class PostgresCheckpointSaver extends BaseCheckpointSaver {
       );
 
       for (const row of res.rows) {
-        const checkpoint = typeof row.checkpoint === "string" ? JSON.parse(row.checkpoint) : row.checkpoint;
+        const checkpoint =
+          typeof row.checkpoint === "string" ? JSON.parse(row.checkpoint) : row.checkpoint;
         const metadata = typeof row.metadata === "string" ? JSON.parse(row.metadata) : row.metadata;
 
         yield {
@@ -210,8 +212,12 @@ export class PostgresCheckpointSaver extends BaseCheckpointSaver {
     const parent_checkpoint_id = config.configurable?.checkpoint_id as string | undefined;
 
     // Check if session_id is a valid UUID or extract from thread_id
-    const sessionIdCandidate = (config.configurable?.sessionId as string) || (thread_id.includes(":") ? thread_id.split(":")[1] : thread_id);
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionIdCandidate);
+    const sessionIdCandidate =
+      (config.configurable?.sessionId as string) ||
+      (thread_id.includes(":") ? thread_id.split(":")[1] : thread_id);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      sessionIdCandidate
+    );
     const sessionId = isUuid ? sessionIdCandidate : null;
 
     await query(
@@ -290,5 +296,20 @@ export class PostgresCheckpointSaver extends BaseCheckpointSaver {
   async deleteThread(threadId: string): Promise<void> {
     await query(`DELETE FROM public.agent_checkpoint_writes WHERE thread_id = $1`, [threadId]);
     await query(`DELETE FROM public.agent_checkpoints WHERE thread_id = $1`, [threadId]);
+  }
+
+  /**
+   * Prunes checkpoints older than `retentionDays` to prevent unbounded table growth.
+   */
+  async pruneExpiredCheckpoints(retentionDays = 7): Promise<number> {
+    await query(
+      `DELETE FROM public.agent_checkpoint_writes WHERE created_at < now() - ($1 || ' days')::interval`,
+      [retentionDays]
+    );
+    const res = await query(
+      `DELETE FROM public.agent_checkpoints WHERE created_at < now() - ($1 || ' days')::interval`,
+      [retentionDays]
+    );
+    return res.rowCount ?? 0;
   }
 }

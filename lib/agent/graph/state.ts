@@ -32,8 +32,9 @@ export const AgentStateAnnotation = Annotation.Root({
   }),
 
   // Conversation & Scratchpad Messages
-  messages: Annotation<ChatMessage[]>({
-    reducer: (prev, next) => (next ? prev.concat(next) : prev),
+  messages: Annotation<ChatMessage[], ChatMessage[] | { replace: ChatMessage[] }>({
+    reducer: (prev, next) =>
+      !next ? prev : Array.isArray(next) ? prev.concat(next) : next.replace,
     default: () => [],
   }),
 
@@ -44,6 +45,14 @@ export const AgentStateAnnotation = Annotation.Root({
       return Array.from(set);
     },
     default: () => [],
+  }),
+  toolExecutionCount: Annotation<number>({
+    reducer: (prev, next) => prev + (typeof next === "number" ? next : 0),
+    default: () => 0,
+  }),
+  enableLoopDetection: Annotation<boolean>({
+    reducer: (x, y) => (typeof y === "boolean" ? y : x),
+    default: () => true,
   }),
   steps: Annotation<AgentStep[]>({
     reducer: (prev, next) => (next ? prev.concat(next) : prev),
@@ -64,7 +73,13 @@ export const AgentStateAnnotation = Annotation.Root({
     default: () => null,
   }),
   status: Annotation<
-    "in_progress" | "completed" | "needs_clarification" | "needs_approval" | "max_steps" | "timeout" | "error"
+    | "in_progress"
+    | "completed"
+    | "needs_clarification"
+    | "needs_approval"
+    | "max_steps"
+    | "timeout"
+    | "error"
   >({
     reducer: (x, y) => y ?? x,
     default: () => "in_progress",
@@ -114,6 +129,14 @@ export const AgentStateAnnotation = Annotation.Root({
       totalTokens: (prev.totalTokens || 0) + (next?.totalTokens || 0),
     }),
     default: () => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 }),
+  }),
+  lastProvider: Annotation<string | null>({
+    reducer: (x, y) => y ?? x,
+    default: () => null,
+  }),
+  lastModel: Annotation<string | null>({
+    reducer: (x, y) => y ?? x,
+    default: () => null,
   }),
   error: Annotation<string | null>({
     reducer: (x, y) => y ?? x,

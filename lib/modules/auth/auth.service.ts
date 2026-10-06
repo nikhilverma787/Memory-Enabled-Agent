@@ -4,6 +4,7 @@ import { signDevToken } from "@/lib/auth/require-user";
 import { getEnv } from "@/lib/env";
 import { ApiError } from "@/lib/api/api-error";
 import { ApiErrorCode } from "@/lib/api/error-codes";
+import { logger } from "@/lib/observability/logger";
 
 export interface SignupDTO {
   email: string;
@@ -37,9 +38,14 @@ export class AuthService {
     const env = getEnv();
 
     // 1. Check if user already exists locally
-    const existing = await query("SELECT id FROM public.users WHERE email = $1 LIMIT 1", [normalizedEmail]);
+    const existing = await query("SELECT id FROM public.users WHERE email = $1 LIMIT 1", [
+      normalizedEmail,
+    ]);
     if (existing.rowCount && existing.rowCount > 0) {
-      throw ApiError.conflict("An account with this email already exists", ApiErrorCode.USER_EXISTS);
+      throw ApiError.conflict(
+        "An account with this email already exists",
+        ApiErrorCode.USER_EXISTS
+      );
     }
 
     // 2. Supabase Auth sync if configured
@@ -47,7 +53,10 @@ export class AuthService {
     let supabaseSessionToken: string | null = null;
     if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
       const { createClient } = await import("@supabase/supabase-js");
-      const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+      const supabase = createClient(
+        env.NEXT_PUBLIC_SUPABASE_URL,
+        env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      );
       const { data: supaData, error: supaError } = await supabase.auth.signUp({
         email: normalizedEmail,
         password,
@@ -94,15 +103,25 @@ export class AuthService {
     // 1. If Supabase Auth is enabled, verify credentials with Supabase
     if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
       const { createClient } = await import("@supabase/supabase-js");
-      const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+      const supabase = createClient(
+        env.NEXT_PUBLIC_SUPABASE_URL,
+        env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      );
       const { data: supaData, error: supaError } = await supabase.auth.signInWithPassword({
         email: normalizedEmail,
         password,
       });
 
       if (supaError) {
-        if (process.env.NODE_ENV === "production" && process.env.PLAYWRIGHT_TEST !== "true" && process.env.ALLOW_DEV_AUTH !== "true") {
-          throw ApiError.unauthorized("Invalid email or password", ApiErrorCode.INVALID_CREDENTIALS);
+        if (
+          process.env.NODE_ENV === "production" &&
+          process.env.PLAYWRIGHT_TEST !== "true" &&
+          process.env.ALLOW_DEV_AUTH !== "true"
+        ) {
+          throw ApiError.unauthorized(
+            "Invalid email or password",
+            ApiErrorCode.INVALID_CREDENTIALS
+          );
         }
       } else if (supaData.session && supaData.user) {
         const sessionToken = supaData.session.access_token;
@@ -119,7 +138,11 @@ export class AuthService {
     }
 
     // 2. In production, local dev authentication cannot silently become a fallback
-    if (process.env.NODE_ENV === "production" && process.env.PLAYWRIGHT_TEST !== "true" && process.env.ALLOW_DEV_AUTH !== "true") {
+    if (
+      process.env.NODE_ENV === "production" &&
+      process.env.PLAYWRIGHT_TEST !== "true" &&
+      process.env.ALLOW_DEV_AUTH !== "true"
+    ) {
       throw ApiError.unauthorized("Invalid email or password", ApiErrorCode.INVALID_CREDENTIALS);
     }
 
@@ -150,7 +173,15 @@ export class AuthService {
     };
   }
 
-  async getMe(userId: string): Promise<{ user: { id: string; email: string; display_name: string | null; avatar_url: string | null; created_at?: string } }> {
+  async getMe(userId: string): Promise<{
+    user: {
+      id: string;
+      email: string;
+      display_name: string | null;
+      avatar_url: string | null;
+      created_at?: string;
+    };
+  }> {
     const userRecord = await query<{
       id: string;
       email: string;
@@ -176,10 +207,13 @@ export class AuthService {
     if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
       try {
         const { createClient } = await import("@supabase/supabase-js");
-        const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+        const supabase = createClient(
+          env.NEXT_PUBLIC_SUPABASE_URL,
+          env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+        );
         await supabase.auth.resetPasswordForEmail(normalizedEmail);
       } catch (err) {
-        console.warn("Supabase resetPasswordForEmail warning:", err);
+        logger.warn("Supabase resetPasswordForEmail warning", { error: String(err) });
       }
     }
 

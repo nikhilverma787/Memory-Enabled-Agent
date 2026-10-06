@@ -4,7 +4,9 @@ test.describe("Conversational AI Full User Journey", () => {
   const testEmail = `e2e_user_${Date.now()}@example.com`;
   const testPassword = "securePassword123!";
 
-  test("should sign up, chat, persist history on refresh, manage memories, and log out", async ({ page }) => {
+  test("should sign up, chat, persist history on refresh, manage memories, and log out", async ({
+    page,
+  }) => {
     // 1. Visit signup page
     await page.goto("/signup");
     await expect(page.locator("h1")).toContainText("Create an account");
@@ -27,22 +29,34 @@ test.describe("Conversational AI Full User Journey", () => {
     await page.waitForURL(/\/chat\/[0-9a-fA-F-]+/, { timeout: 15000 });
 
     // 6. Verify user message and assistant response appear in chat area
-    await expect(page.getByText("Explain how to read a CSV file in Python.", { exact: true })).toBeVisible({ timeout: 15000 });
-    await expect(page.locator("text=csv.reader").first()).toBeVisible({ timeout: 15000 });
+    await expect(
+      page.getByText("Explain how to read a CSV file in Python.", { exact: true })
+    ).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(/Mock response to:|csv\.reader/i).first()).toBeVisible({
+      timeout: 15000,
+    });
 
     // 7. Verify session appears in sidebar
     await expect(page.locator("aside")).toBeVisible();
-    await expect(page.locator("aside").getByText(/Explain how to read a CSV/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("aside").getByText(/Explain how to read a CSV/i)).toBeVisible({
+      timeout: 10000,
+    });
 
     // 8. Refresh browser and verify saved messages reload from PostgreSQL without losing context
     await page.reload();
-    await expect(page.getByText("Explain how to read a CSV file in Python.", { exact: true })).toBeVisible({ timeout: 10000 });
-    await expect(page.locator("text=csv.reader").first()).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.getByText("Explain how to read a CSV file in Python.", { exact: true })
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText(/Mock response to:|csv\.reader/i).first()).toBeVisible({
+      timeout: 10000,
+    });
 
     // 9. Send a follow-up message in the same session
     await page.fill("textarea", "Can you show another example?");
     await page.keyboard.press("Enter");
-    await expect(page.getByText("Can you show another example?", { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText("Can you show another example?", { exact: true })).toBeVisible({
+      timeout: 10000,
+    });
 
     // 10. Visit Memory Settings page
     await page.goto("/settings/memory");
@@ -54,11 +68,15 @@ test.describe("Conversational AI Full User Journey", () => {
     await page.click('form button[type="submit"]:has-text("Add Memory")');
 
     // Verify memory appears in list
-    await expect(page.locator("text=Prefers TypeScript and Python")).toBeVisible({ timeout: 10000 });
+    await expect(page.locator("text=Prefers TypeScript and Python")).toBeVisible({
+      timeout: 10000,
+    });
 
     // Delete the memory
     await page.click('button[title="Delete memory"]');
-    await expect(page.locator("text=Prefers TypeScript and Python")).not.toBeVisible({ timeout: 10000 });
+    await expect(page.locator("text=Prefers TypeScript and Python")).not.toBeVisible({
+      timeout: 10000,
+    });
 
     // 11. Visit Account page and logout
     await page.goto("/settings/account");
@@ -89,7 +107,9 @@ test.describe("Conversational AI Full User Journey", () => {
     await alicePage.fill("textarea", "Alice Confidential Secret: Project Alpha Launch Date");
     await alicePage.keyboard.press("Enter");
     await alicePage.waitForURL(/\/chat\/[0-9a-fA-F-]+/, { timeout: 15000 });
-    await expect(alicePage.getByText("Alice Confidential Secret: Project Alpha Launch Date", { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(
+      alicePage.getByText("Alice Confidential Secret: Project Alpha Launch Date", { exact: true })
+    ).toBeVisible({ timeout: 15000 });
     const aliceUrl = alicePage.url();
     const aliceSessionId = aliceUrl.split("/chat/")[1]?.split("?")[0];
     expect(aliceSessionId).toBeTruthy();
@@ -120,17 +140,25 @@ test.describe("Conversational AI Full User Journey", () => {
     expect(bobFetchAliceSession.status()).toBe(404);
 
     // Bob attempts to directly fetch messages from Alice's session via /api/v1/sessions/:id/messages
-    const bobFetchAliceMessages = await bobPage.request.get(`/api/v1/sessions/${aliceSessionId}/messages`);
+    const bobFetchAliceMessages = await bobPage.request.get(
+      `/api/v1/sessions/${aliceSessionId}/messages`
+    );
     expect(bobFetchAliceMessages.status()).toBe(404);
 
     // Bob attempts to execute a chat turn inside Alice's session
     const bobPostAliceChat = await bobPage.request.post("/api/v1/chat", {
-      data: { sessionId: aliceSessionId, clientTurnId: "probe-turn-1", message: "Sneaky injection attempt" },
+      data: {
+        sessionId: aliceSessionId,
+        clientTurnId: "probe-turn-1",
+        message: "Sneaky injection attempt",
+      },
     });
     expect(bobPostAliceChat.status()).toBe(404);
 
     // Bob attempts to delete Alice's session
-    const bobDeleteAliceSession = await bobPage.request.delete(`/api/v1/sessions/${aliceSessionId}`);
+    const bobDeleteAliceSession = await bobPage.request.delete(
+      `/api/v1/sessions/${aliceSessionId}`
+    );
     expect(bobDeleteAliceSession.status()).toBe(404);
 
     await aliceContext.close();

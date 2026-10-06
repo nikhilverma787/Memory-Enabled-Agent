@@ -3,7 +3,11 @@ import { NextRequest, NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120; // 120 seconds timeout for agent LLM multi-step reasoning
 
-const BACKEND_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:3000").replace(/\/$/, "");
+const BACKEND_URL = (
+  process.env.API_PROXY_TARGET ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  "http://localhost:3000"
+).replace(/\/$/, "");
 
 async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string[] }>) {
   const { path } = await pathParams;
@@ -19,7 +23,13 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
 
   req.headers.forEach((value, key) => {
     const lowerKey = key.toLowerCase();
-    if (lowerKey !== "host" && lowerKey !== "connection" && lowerKey !== "content-length" && lowerKey !== "x-correlation-id" && lowerKey !== "x-request-id") {
+    if (
+      lowerKey !== "host" &&
+      lowerKey !== "connection" &&
+      lowerKey !== "content-length" &&
+      lowerKey !== "x-correlation-id" &&
+      lowerKey !== "x-request-id"
+    ) {
       forwardHeaders.set(key, value);
     }
   });
@@ -54,6 +64,15 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
     });
     responseHeaders.set("x-correlation-id", correlationId);
 
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("text/event-stream") && res.body) {
+      return new NextResponse(res.body, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: responseHeaders,
+      });
+    }
+
     const resBody = await res.arrayBuffer();
     return new NextResponse(resBody, {
       status: res.status,
@@ -70,8 +89,13 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
   }
 }
 
-export const GET = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxyRequest(req, ctx.params);
-export const POST = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxyRequest(req, ctx.params);
-export const PUT = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxyRequest(req, ctx.params);
-export const PATCH = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxyRequest(req, ctx.params);
-export const DELETE = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) => proxyRequest(req, ctx.params);
+export const GET = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) =>
+  proxyRequest(req, ctx.params);
+export const POST = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) =>
+  proxyRequest(req, ctx.params);
+export const PUT = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) =>
+  proxyRequest(req, ctx.params);
+export const PATCH = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) =>
+  proxyRequest(req, ctx.params);
+export const DELETE = (req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) =>
+  proxyRequest(req, ctx.params);

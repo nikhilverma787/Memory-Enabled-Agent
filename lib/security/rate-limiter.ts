@@ -1,3 +1,6 @@
+import { query } from "@/lib/db/client";
+import { ApiError } from "@/lib/api/api-error";
+
 export interface RateLimitConfig {
   maxRequests: number;
   windowMs: number;
@@ -15,6 +18,9 @@ interface BucketEntry {
   resetAt: number;
 }
 
+/**
+ * Fixed-window rate limiter with Postgres-backed shared storage (plus in-memory fallback).
+ */
 export class RateLimiter {
   private buckets = new Map<string, BucketEntry>();
   private defaultMax: number;
@@ -25,7 +31,6 @@ export class RateLimiter {
     this.defaultMax = defaultMax;
     this.defaultWindowMs = defaultWindowMs;
 
-    // Periodic cleanup of expired buckets every 60s
     if (typeof setInterval !== "undefined") {
       this.cleanupInterval = setInterval(() => this.cleanup(), 60000);
       if (this.cleanupInterval.unref) {
@@ -72,6 +77,49 @@ export class RateLimiter {
     };
   }
 
+  /**
+   * Shared Postgres-backed fixed-window check; falls back to in-memory only if DB is unreachable.
+   */
+  public async checkShared(
+    key: string,
+    config?: Partial<RateLimitConfig>
+  ): Promise<RateLimitResult> {
+    const max = config?.maxRequests ?? this.defaultMax;
+    const windowMs = config?.windowMs ?? this.defaultWindowMs;
+
+    try {
+      const res = await query<{ count: number; reset_ms: number }>(
+        `INSERT INTO public.rate_limit_buckets (key, count, reset_at)
+         VALUES ($1, 1, now() + ($2 || ' milliseconds')::interval)
+         ON CONFLICT (key) DO UPDATE
+         SET count = CASE
+               WHEN public.rate_limit_buckets.reset_at <= now() THEN 1
+               ELSE public.rate_limit_buckets.count + 1
+             END,
+             reset_at = CASE
+               WHEN public.rate_limit_buckets.reset_at <= now() THEN now() + ($2 || ' milliseconds')::interval
+               ELSE public.rate_limit_buckets.reset_at
+             END
+         RETURNING count, GREATEST(0, EXTRACT(EPOCH FROM (reset_at - now())) * 1000)::int AS reset_ms`,
+        [key, windowMs]
+      );
+
+      const row = res.rows[0];
+      if (!row) {
+        return this.check(key, config);
+      }
+      const allowed = row.count <= max;
+      return {
+        allowed,
+        limit: max,
+        remaining: Math.max(0, max - row.count),
+        resetMs: row.reset_ms,
+      };
+    } catch {
+      return this.check(key, config);
+    }
+  }
+
   public reset(key: string): void {
     this.buckets.delete(key);
   }
@@ -94,4 +142,25 @@ export class RateLimiter {
   }
 }
 
-export const rateLimiter = new RateLimiter(60, 60000); // Default: 60 requests/minute
+export const rateLimiter = new RateLimiter(60, 60000);
+
+export function getClientIp(req: Request): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) {
+    return xff.split(",")[0].trim();
+  }
+  return req.headers.get("x-real-ip") || "unknown";
+}
+
+export async function enforceRateLimit(
+  key: string,
+  config: RateLimitConfig,
+  message = "Rate limit exceeded. Please try again later."
+): Promise<RateLimitResult> {
+  const result = await rateLimiter.checkShared(key, config);
+  if (!result.allowed) {
+    const retryAfterSec = Math.max(1, Math.ceil(result.resetMs / 1000));
+    throw ApiError.rateLimit(message, undefined, { retryAfterSeconds: retryAfterSec });
+  }
+  return result;
+}

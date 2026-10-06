@@ -191,7 +191,11 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
     thought?: string;
     toolCall?: { name: string; arguments: Record<string, unknown> };
     toolResult?: { status: string; result?: unknown; error?: string };
-    toolCalls?: Array<{ name: string; arguments: Record<string, unknown>; result?: { status: string; result?: unknown; error?: string } }>;
+    toolCalls?: Array<{
+      name: string;
+      arguments: Record<string, unknown>;
+      result?: { status: string; result?: unknown; error?: string };
+    }>;
   }>;
 
   const handleCopy = (code: string, index: number) => {
@@ -386,10 +390,7 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
         }
         if (trimmed.startsWith("## ")) {
           blocks.push(
-            <h2
-              key={`h2-${i}`}
-              className="text-lg font-bold text-white mt-5 mb-2 tracking-tight"
-            >
+            <h2 key={`h2-${i}`} className="text-lg font-bold text-white mt-5 mb-2 tracking-tight">
               {renderInline(trimmed.slice(3))}
             </h2>
           );
@@ -398,10 +399,7 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
         }
         if (trimmed.startsWith("# ")) {
           blocks.push(
-            <h1
-              key={`h1-${i}`}
-              className="text-xl font-bold text-white mt-6 mb-2.5 tracking-tight"
-            >
+            <h1 key={`h1-${i}`} className="text-xl font-bold text-white mt-6 mb-2.5 tracking-tight">
               {renderInline(trimmed.slice(2))}
             </h1>
           );
@@ -439,8 +437,7 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
           const items: string[] = [];
           while (
             i < lines.length &&
-            (lines[i].trim().match(/^(\*|-)\s+/) ||
-              (lines[i].startsWith("  ") && items.length > 0))
+            (lines[i].trim().match(/^(\*|-)\s+/) || (lines[i].startsWith("  ") && items.length > 0))
           ) {
             if (lines[i].trim().match(/^(\*|-)\s+/)) {
               items.push(lines[i].trim().replace(/^(\*|-)\s+/, ""));
@@ -467,8 +464,7 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
           const items: { num: string; text: string }[] = [];
           while (
             i < lines.length &&
-            (lines[i].trim().match(/^\d+\.\s+/) ||
-              (lines[i].startsWith("  ") && items.length > 0))
+            (lines[i].trim().match(/^\d+\.\s+/) || (lines[i].startsWith("  ") && items.length > 0))
           ) {
             if (lines[i].trim().match(/^\d+\.\s+/)) {
               const m = lines[i].trim().match(/^(\d+)\.\s+(.*)/);
@@ -555,9 +551,7 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/25 text-emerald-400 text-xs font-mono hover:bg-emerald-950/70 transition-colors"
             >
               <Brain className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>
-                Agent Actions: {toolsUsed.join(", ")}
-              </span>
+              <span>Agent Actions: {toolsUsed.join(", ")}</span>
               {showSteps ? (
                 <ChevronDown className="w-3 h-3 ml-0.5" />
               ) : (
@@ -571,19 +565,25 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
                   LangGraph Steps ({agentSteps.length} step{agentSteps.length === 1 ? "" : "s"}):
                 </div>
                 {agentSteps.map((step, idx) => (
-                  <div key={idx} className="space-y-1 bg-white/[0.02] p-2 rounded-lg border border-white/5">
+                  <div
+                    key={idx}
+                    className="space-y-1 bg-white/[0.02] p-2 rounded-lg border border-white/5"
+                  >
                     <div className="flex items-center justify-between text-[11px] text-emerald-400">
-                      <span className="font-bold">Step {step.step || idx + 1}: {step.toolCall?.name || step.toolCalls?.[0]?.name || "Reasoning"}</span>
+                      <span className="font-bold">
+                        Step {step.step || idx + 1}:{" "}
+                        {step.toolCall?.name || step.toolCalls?.[0]?.name || "Reasoning"}
+                      </span>
                       {step.toolResult?.status && (
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] ${step.toolResult.status === "success" ? "bg-emerald-900/60 text-emerald-300" : "bg-red-900/60 text-red-300"}`}>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] ${step.toolResult.status === "success" ? "bg-emerald-900/60 text-emerald-300" : "bg-red-900/60 text-red-300"}`}
+                        >
                           {step.toolResult.status}
                         </span>
                       )}
                     </div>
                     {step.thought && (
-                      <p className="text-zinc-400 text-[11px] italic">
-                        Thought: {step.thought}
-                      </p>
+                      <p className="text-zinc-400 text-[11px] italic">Thought: {step.thought}</p>
                     )}
                     {step.toolCall?.arguments && (
                       <div className="text-[11px] text-zinc-300 bg-black/40 p-1.5 rounded border border-white/5 overflow-x-auto">
@@ -594,7 +594,9 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
                     {step.toolResult?.result !== undefined && (
                       <div className="text-[11px] text-zinc-300 bg-black/40 p-1.5 rounded border border-white/5 overflow-x-auto">
                         <span className="text-emerald-500">Observation: </span>
-                        {typeof step.toolResult.result === "string" ? step.toolResult.result : JSON.stringify(step.toolResult.result)}
+                        {typeof step.toolResult.result === "string"
+                          ? step.toolResult.result
+                          : JSON.stringify(step.toolResult.result)}
                       </div>
                     )}
                   </div>
@@ -612,7 +614,9 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
         {agentSteps
           .map((s) => s.toolResult?.result)
           .filter(
-            (r): r is {
+            (
+              r
+            ): r is {
               actionId: string;
               contentHash: string;
               preview?: { to?: string; subject?: string; body?: string };

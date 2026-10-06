@@ -5,37 +5,86 @@ import { getEnv } from "@/lib/env";
 import { AuthUser, AuthenticationError } from "./types";
 import { query } from "@/lib/db/client";
 
-const DEV_AUTH_SECRET = process.env.DEV_AUTH_SECRET || "conversation-ai-dev-secret-key-32b-min";
+function getSessionSecret(): string {
+  const secret = process.env.AUTH_SECRET || process.env.DEV_AUTH_SECRET || "";
+  if (secret.length < 32) {
+    throw new AuthenticationError(
+      "Authentication secret not configured: set AUTH_SECRET (or DEV_AUTH_SECRET) to at least 32 characters."
+    );
+  }
+  return secret;
+}
 
-export function signDevToken(payload: { id: string; email: string }): string {
+export interface SessionTokenClaims {
+  id: string;
+  email: string;
+  jti?: string;
+  exp?: number;
+}
+
+/**
+ * Signs an HS256 session JWT with a unique jti for revocation support.
+ */
+export function signSessionToken(payload: { id: string; email: string }): string {
+  const secret = getSessionSecret();
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + 7 * 86400 })).toString("base64url");
+  const claims: SessionTokenClaims = {
+    ...payload,
+    jti: crypto.randomUUID(),
+    exp: Math.floor(Date.now() / 1000) + 7 * 86400,
+  };
+  const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
   const signature = crypto
-    .createHmac("sha256", DEV_AUTH_SECRET)
+    .createHmac("sha256", secret)
     .update(`${header}.${body}`)
     .digest("base64url");
   return `${header}.${body}.${signature}`;
 }
 
-export function verifyDevToken(token: string): { id: string; email: string } | null {
+export function verifySessionToken(token: string): SessionTokenClaims | null {
   try {
+    const secret = getSessionSecret();
     const parts = token.split(".");
     if (parts.length !== 3) return null;
     const [header, body, signature] = parts;
     const expectedSig = crypto
-      .createHmac("sha256", DEV_AUTH_SECRET)
+      .createHmac("sha256", secret)
       .update(`${header}.${body}`)
       .digest("base64url");
-    if (signature !== expectedSig) return null;
 
-    const data = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    const sigBuf = Buffer.from(signature, "utf8");
+    const expectedBuf = Buffer.from(expectedSig, "utf8");
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+
+    const data = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as SessionTokenClaims;
     if (data.exp && data.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
-    return { id: data.id, email: data.email };
+    return { id: data.id, email: data.email, jti: data.jti, exp: data.exp };
   } catch {
     return null;
   }
+}
+
+/** Backward-compatible aliases */
+export const signDevToken = signSessionToken;
+export const verifyDevToken = verifySessionToken;
+
+export async function revokeSessionToken(token: string): Promise<void> {
+  const claims = verifySessionToken(token);
+  if (!claims || !claims.jti) return;
+  const expiresAt = claims.exp
+    ? new Date(claims.exp * 1000).toISOString()
+    : new Date(Date.now() + 7 * 86400 * 1000).toISOString();
+
+  await query(
+    `INSERT INTO public.revoked_tokens (jti, user_id, expires_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (jti) DO NOTHING`,
+    [claims.jti, claims.id, expiresAt]
+  );
 }
 
 export async function requireUser(req?: Request | NextRequest): Promise<AuthUser> {
@@ -94,8 +143,14 @@ export async function requireUser(req?: Request | NextRequest): Promise<AuthUser
   if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
     try {
       const { createClient } = await import("@supabase/supabase-js");
-      const supabase = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
-      const { data: { user }, error } = await supabase.auth.getUser(token);
+      const supabase = createClient(
+        env.NEXT_PUBLIC_SUPABASE_URL,
+        env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      );
+      const {
+        data: { user },
+        error,
+      } = await supabase.auth.getUser(token);
       if (error || !user) {
         throw new AuthenticationError("Invalid authentication token");
       }
@@ -111,25 +166,39 @@ export async function requireUser(req?: Request | NextRequest): Promise<AuthUser
     }
   }
 
-  // In production deployments, require proper Supabase Auth configuration or explicit non-default DEV_AUTH_SECRET
+  // In production deployments, require Supabase Auth or an explicit AUTH_SECRET / DEV_AUTH_SECRET
+  const configuredSecret = process.env.AUTH_SECRET || process.env.DEV_AUTH_SECRET || "";
   if (
     process.env.NODE_ENV === "production" &&
     process.env.PLAYWRIGHT_TEST !== "true" &&
-    (!process.env.DEV_AUTH_SECRET || process.env.DEV_AUTH_SECRET === "conversation-ai-dev-secret-key-32b-min")
+    configuredSecret.length < 32
   ) {
-    throw new AuthenticationError("Production authentication misconfigured: Supabase credentials or production DEV_AUTH_SECRET required");
+    throw new AuthenticationError(
+      "Production authentication misconfigured: Supabase credentials or AUTH_SECRET (>= 32 chars) required"
+    );
   }
 
-  // Otherwise fallback to local dev token verification in development/test
-  const devUser = verifyDevToken(token);
-  if (!devUser) {
+  // Verify local session token
+  const sessionClaims = verifySessionToken(token);
+  if (!sessionClaims) {
     throw new AuthenticationError("Invalid or expired session token");
   }
 
+  // Enforce server-side token revocation on logout
+  if (sessionClaims.jti) {
+    const revoked = await query(
+      `SELECT 1 FROM public.revoked_tokens WHERE jti = $1 AND expires_at > now() LIMIT 1`,
+      [sessionClaims.jti]
+    );
+    if ((revoked.rowCount ?? 0) > 0) {
+      throw new AuthenticationError("Session token has been revoked");
+    }
+  }
+
   return {
-    id: devUser.id,
-    email: devUser.email,
-    displayName: devUser.email.split("@")[0],
+    id: sessionClaims.id,
+    email: sessionClaims.email,
+    displayName: sessionClaims.email.split("@")[0],
   };
 }
 

@@ -10,7 +10,9 @@ import { apiClient } from "@/client/services/api-client";
 export function AccountSettingsPageView() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [user, setUser] = useState<{ id: string; email: string; display_name?: string } | null>(null);
+  const [user, setUser] = useState<{ id: string; email: string; display_name?: string } | null>(
+    null
+  );
   const [gmailStatus, setGmailStatus] = useState<{
     connected: boolean;
     email?: string;
@@ -52,7 +54,10 @@ export function AccountSettingsPageView() {
   const handleConnectGmail = async () => {
     try {
       setIsConnectingGmail(true);
-      const data = (await apiClient.request<{ url: string }>("/integrations/gmail/connect")) as { url?: string; authorizationUrl?: string };
+      const data = (await apiClient.request<{ url: string }>("/integrations/gmail/connect")) as {
+        url?: string;
+        authorizationUrl?: string;
+      };
       const targetUrl = data?.url || data?.authorizationUrl;
       if (targetUrl) {
         window.location.href = targetUrl;
@@ -210,7 +215,9 @@ export function AccountSettingsPageView() {
             <span>Architecture & Data Storage</span>
           </div>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Your conversations, Gmail tokens, and long-term memories are stored securely in PostgreSQL with AES-256-GCM encryption and strict ownership isolation. No other user can view or modify your data.
+            Your conversations, Gmail tokens, and long-term memories are stored securely in
+            PostgreSQL with AES-256-GCM encryption and strict ownership isolation. No other user can
+            view or modify your data.
           </p>
         </div>
 

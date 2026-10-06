@@ -99,34 +99,6 @@ export async function fetchAndLockJobs(
   return res.rows;
 }
 
-/**
- * Legacy support for fetchPendingJobs - uses atomic locking
- */
-export async function fetchPendingJobs(limit = 10): Promise<BackgroundJob[]> {
-  const res = await query<BackgroundJob>(
-    `SELECT id, user_id, job_type, payload, status, retry_count, max_retries, last_error, scheduled_for, idempotency_key, locked_at, locked_by, created_at, updated_at
-     FROM public.background_jobs
-     WHERE status = 'pending' AND scheduled_for <= now()
-     ORDER BY scheduled_for ASC
-     LIMIT $1`,
-    [limit]
-  );
-  return res.rows;
-}
-
-export async function markJobProcessing(
-  jobId: string,
-  workerId = `worker-${process.pid}`
-): Promise<boolean> {
-  const res = await query(
-    `UPDATE public.background_jobs
-     SET status = 'processing', locked_at = now(), locked_by = $2, updated_at = now()
-     WHERE id = $1 AND status = 'pending'`,
-    [jobId, workerId]
-  );
-  return (res.rowCount ?? 0) > 0;
-}
-
 export async function markJobCompleted(jobId: string): Promise<boolean> {
   const res = await query(
     `UPDATE public.background_jobs
@@ -153,7 +125,7 @@ export async function markJobFailed(
   const nextRetry = job.retry_count + 1;
   if (retryable && nextRetry < job.max_retries) {
     // Exponential backoff: 2s, 8s, 32s...
-    const backoffSeconds = Math.pow(4, nextRetry) * 2;
+    const backoffSeconds = Math.pow(4, nextRetry - 1) * 2;
     await query(
       `UPDATE public.background_jobs
        SET status = 'pending',

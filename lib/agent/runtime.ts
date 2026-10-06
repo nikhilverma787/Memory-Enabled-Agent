@@ -1,17 +1,18 @@
-import {
-  AgentConfig,
-  AgentExecutionResult,
-  AgentStep,
-} from "./types";
+import crypto from "crypto";
+import { AgentConfig, AgentExecutionResult, AgentExecutionState, AgentStep } from "./types";
 import { ToolRegistry, getToolRegistry } from "./tools/registry";
 import { ToolExecutor, getToolExecutor } from "./tools/executor";
 import { getLLMRouter, LLMRouter } from "@/lib/llm/router";
+import { ProviderError } from "@/lib/llm/errors";
 import { ChatMessage, TokenUsage } from "@/lib/llm/types";
 import { logger } from "@/lib/observability/logger";
-import { AgentStateTracker } from "./state";
 import { buildAgentGraph } from "./graph/builder";
-import { PostgresCheckpointSaver } from "./graph/checkpoint";
 import { BaseCheckpointSaver } from "@langchain/langgraph";
+
+export type AgentStreamEvent =
+  | { type: "status"; stage: string; detail?: string }
+  | { type: "tool"; step: number; tools: string[] }
+  | { type: "delta"; content: string };
 
 export interface RunAgentInput {
   userId: string;
@@ -21,6 +22,7 @@ export interface RunAgentInput {
   contextMessages: ChatMessage[];
   config?: AgentConfig;
   signal?: AbortSignal;
+  onEvent?: (event: AgentStreamEvent) => void;
 }
 
 export class AgentRuntime {
@@ -28,7 +30,6 @@ export class AgentRuntime {
   private executor: ToolExecutor;
   private router: LLMRouter;
   private checkpointer?: BaseCheckpointSaver;
-  private defaultCheckpointer = new PostgresCheckpointSaver();
   private compiledGraph: ReturnType<typeof buildAgentGraph> | null = null;
 
   constructor(
@@ -47,7 +48,9 @@ export class AgentRuntime {
    * Caches the compiled LangGraph state graph safely by configuration,
    * avoiding recompiling the graph on every incoming request.
    */
-  public getCompiledGraph(customCheckpointer?: BaseCheckpointSaver): ReturnType<typeof buildAgentGraph> {
+  public getCompiledGraph(
+    customCheckpointer?: BaseCheckpointSaver
+  ): ReturnType<typeof buildAgentGraph> {
     if (customCheckpointer) {
       return buildAgentGraph({
         registry: this.registry,
@@ -62,7 +65,7 @@ export class AgentRuntime {
         registry: this.registry,
         executor: this.executor,
         router: this.router,
-        checkpointer: this.checkpointer || this.defaultCheckpointer,
+        checkpointer: this.checkpointer,
       });
     }
 
@@ -76,6 +79,7 @@ export class AgentRuntime {
     const maxSteps = config?.maxSteps ?? 5;
     const maxToolExecutions = config?.maxToolExecutions ?? 10;
     const timeoutMs = config?.timeoutMs ?? parseInt(process.env.AGENT_TIMEOUT_MS || "60000", 10);
+    const enableLoopDetection = config?.enableLoopDetection ?? true;
 
     logger.debug("Executing Agent turn via LangGraph engine", {
       userId,
@@ -84,11 +88,12 @@ export class AgentRuntime {
       maxSteps,
     });
 
-    // Reuse compiled graph by configuration with isolated execution state
     const graph = this.getCompiledGraph(this.checkpointer);
 
-    const executionId = clientTurnId || `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const thread_id = `${userId}:${sessionId}:${executionId}`;
+    // Use a fresh attempt UUID per execution so retries never load corrupted partial checkpoint state
+    const executionId =
+      clientTurnId || `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const thread_id = `${userId}:${sessionId}:${executionId}:${crypto.randomUUID()}`;
     const graphConfig = {
       configurable: {
         thread_id,
@@ -106,18 +111,118 @@ export class AgentRuntime {
       maxSteps,
       maxToolExecutions,
       timeoutMs,
+      enableLoopDetection,
       startTime: start,
     };
 
-    let finalState;
+    let finalState: Record<string, unknown> = {};
     try {
-      finalState = await graph.invoke(initialState, graphConfig);
+      if (input.onEvent) {
+        input.onEvent({ type: "status", stage: "understanding", detail: "Analyzing request..." });
+        const stream = await graph.stream(initialState, {
+          ...graphConfig,
+          streamMode: "updates",
+        });
+
+        const mergedSteps: AgentStep[] = [];
+        const mergedToolsUsed = new Set<string>();
+        const mergedObservations: Array<{ toolName: string; result: unknown; isError?: boolean }> =
+          [];
+        const mergedCompletedActions: string[] = [];
+        const mergedUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+
+        for await (const chunk of stream) {
+          for (const [nodeName, update] of Object.entries(
+            chunk as Record<string, Record<string, unknown>>
+          )) {
+            if (!update || typeof update !== "object") continue;
+
+            if (Array.isArray(update.steps)) {
+              mergedSteps.push(...(update.steps as AgentStep[]));
+            }
+            if (Array.isArray(update.toolsUsed)) {
+              for (const t of update.toolsUsed as string[]) mergedToolsUsed.add(t);
+            }
+            if (Array.isArray(update.observations)) {
+              mergedObservations.push(
+                ...(update.observations as Array<{
+                  toolName: string;
+                  result: unknown;
+                  isError?: boolean;
+                }>)
+              );
+            }
+            if (Array.isArray(update.completedActions)) {
+              mergedCompletedActions.push(...(update.completedActions as string[]));
+            }
+            if (update.usage && typeof update.usage === "object") {
+              const u = update.usage as TokenUsage;
+              mergedUsage.inputTokens = (mergedUsage.inputTokens || 0) + (u.inputTokens || 0);
+              mergedUsage.outputTokens = (mergedUsage.outputTokens || 0) + (u.outputTokens || 0);
+              mergedUsage.totalTokens = (mergedUsage.totalTokens || 0) + (u.totalTokens || 0);
+            }
+
+            finalState = { ...finalState, ...update };
+
+            if (nodeName === "understand_objective") {
+              input.onEvent({ type: "status", stage: "thinking", detail: "Planning next step..." });
+            } else if (nodeName === "agent_decision") {
+              const decision = update.currentDecision as
+                { type?: string; toolCalls?: Array<{ name: string }> } | undefined;
+              if (decision?.type === "tool_call" && decision.toolCalls?.length) {
+                const names = decision.toolCalls.map((tc) => tc.name);
+                input.onEvent({
+                  type: "status",
+                  stage: "tool_execution",
+                  detail: `Running ${names.join(", ")}...`,
+                });
+              }
+            } else if (nodeName === "invoke_tools") {
+              const stepNum = mergedSteps.length;
+              const tools = (update.toolsUsed as string[]) || [];
+              input.onEvent({ type: "tool", step: stepNum, tools });
+              input.onEvent({
+                type: "status",
+                stage: "synthesizing",
+                detail: "Reviewing observations...",
+              });
+            } else if (nodeName === "complete_task" || nodeName === "clarification") {
+              const text = typeof update.finalResponse === "string" ? update.finalResponse : "";
+              if (text) {
+                // Stream response chunks smoothly for progressive rendering
+                const chunkSize = 48;
+                for (let i = 0; i < text.length; i += chunkSize) {
+                  input.onEvent({ type: "delta", content: text.slice(i, i + chunkSize) });
+                }
+              }
+            }
+          }
+        }
+
+        finalState.steps = mergedSteps;
+        finalState.toolsUsed = Array.from(mergedToolsUsed);
+        finalState.observations = mergedObservations;
+        finalState.completedActions = mergedCompletedActions;
+        finalState.usage = mergedUsage;
+      } else {
+        finalState = (await graph.invoke(initialState, graphConfig)) as Record<string, unknown>;
+      }
     } catch (err: unknown) {
+      if (err instanceof ProviderError) {
+        throw err;
+      }
       logger.error("LangGraph execution error", { error: err });
       const latencyMs = Date.now() - start;
       const emptyUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      const fallbackTracker = new AgentStateTracker(message);
-      fallbackTracker.status = "error";
+      const fallbackState: AgentExecutionState = {
+        objective: message,
+        constraints: [],
+        steps: [],
+        toolsUsed: [],
+        completedActions: [],
+        observations: [],
+        status: "error",
+      };
       return {
         content: "An error occurred while processing your request.",
         steps: [],
@@ -125,36 +230,49 @@ export class AgentRuntime {
         finishReason: "error",
         usage: emptyUsage,
         latencyMs,
-        state: fallbackTracker,
+        state: fallbackState,
       };
     }
 
     const latencyMs = Date.now() - start;
 
-    // Build compatible state tracker for consumers
-    const stateTracker = new AgentStateTracker(message);
-    stateTracker.steps = (finalState.steps as AgentStep[]) || [];
-    stateTracker.toolsUsed = (finalState.toolsUsed as string[]) || [];
-    stateTracker.observations = (finalState.observations as Array<{ toolName: string; result: unknown; isError?: boolean }>) || [];
-    stateTracker.completedActions = (finalState.completedActions as string[]) || [];
-    stateTracker.status = finalState.status || "completed";
-
-    return {
-      content: finalState.finalResponse || "Completed turn.",
+    const executionState: AgentExecutionState = {
+      objective: message,
+      constraints: [],
       steps: (finalState.steps as AgentStep[]) || [],
       toolsUsed: (finalState.toolsUsed as string[]) || [],
+      completedActions: (finalState.completedActions as string[]) || [],
+      observations:
+        (finalState.observations as Array<{
+          toolName: string;
+          result: unknown;
+          isError?: boolean;
+        }>) || [],
+      status: (finalState.status as AgentExecutionState["status"]) || "completed",
+    };
+
+    return {
+      content: (finalState.finalResponse as string | null) || "Completed turn.",
+      steps: executionState.steps,
+      toolsUsed: executionState.toolsUsed,
       finishReason:
-        finalState.finishReason ||
+        (finalState.finishReason as AgentExecutionResult["finishReason"]) ||
         (finalState.status === "needs_clarification"
           ? "clarification"
           : finalState.status === "timeout"
-          ? "timeout"
-          : finalState.status === "max_steps"
-          ? "max_steps"
-          : "stop"),
-      usage: finalState.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            ? "timeout"
+            : finalState.status === "max_steps"
+              ? "max_steps"
+              : "stop"),
+      usage: (finalState.usage as TokenUsage) || {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+      },
       latencyMs,
-      state: stateTracker,
+      provider: (finalState.lastProvider as string | null) || undefined,
+      model: (finalState.lastModel as string | null) || undefined,
+      state: executionState,
     };
   }
 }

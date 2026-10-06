@@ -1,88 +1,54 @@
-# Architecture Documentation — API-First Architecture
+# System Architecture
 
-## Overview
-
-The application follows an **API-First Modular Architecture** built on TypeScript and Next.js App Router. The backend provides a fully versioned, secure REST API (`/api/v1/*`) decoupled from presentation, powered by domain services, centralized error handling, PostgreSQL with `pgvector`, and multi-tiered agentic context retrieval.
+## High-Level Topology
 
 ```
-+----------------------------------------------------------------------------------------------------+
-|                                    Client Layer (client/)                                          |
-|   client/views/              client/components/chat/       client/components/memory/  client/ui/   |
-+----------------------------------------------------------------------------------------------------+
-                                      |  (REST API calls to /api/v1/*)
-                                      v
-+----------------------------------------------------------------------------------------------------+
-|                                  API Routing Layer (app/api/v1/)                                   |
-|   /auth/*      /chat/*      /sessions/*      /history/*      /memories/*      /mcp      /health    |
-+----------------------------------------------------------------------------------------------------+
-       |                                      |                                       |
-       v                                      v                                       v
-+------------------------+  +-----------------------------------+  +---------------------------------+
-|  Auth & Security Guard |  | Centralized Error Handling & DTOs |  |     Zod Validation Layer        |
-|  - JWT Bearer / Cookie |  | - ApiError / ApiResponse          |  |  - Auth, Chat, Session, Memory  |
-|  - requireUser()       |  | - formatErrorResponse()           |  |    schemas                      |
-+------------------------+  +-----------------------------------+  +---------------------------------+
-                                              |
-                                              v
-+----------------------------------------------------------------------------------------------------+
-|                                   Domain Services (lib/modules/)                                   |
-|   auth.service.ts   chat.service.ts   session.service.ts   memory.service.ts   history.service.ts  |
-|                                       mcp-tools.ts                                                 |
-+----------------------------------------------------------------------------------------------------+
-                                              |
-                     +------------------------+------------------------+
-                     |                                                 |
-                     v                                                 v
-+-----------------------------------------+   +------------------------------------------------------+
-|       Chat & Retrieval Orchestration    |   |               Resilient LLM Router Engine            |
-|  - Token Budget Allocation (lib/chat/)  |   |  - Primary / Fallback Providers (Gemini / Mock)      |
-|  - Multi-Session pgvector Retrieval     |   |  - Bounded Retries & Exponential Backoff             |
-|  - Exact Conversation Turn Hierarchy    |   |  - Strict Timeout Enforcement & Circuit Breaker      |
-|  - Memory Supersession & Deduplication  |   |  - Inline Resilient Embedding Pipeline               |
-+-----------------------------------------+   +------------------------------------------------------+
-                     |                                                 |
-                     +------------------------+------------------------+
-                                              v
-+----------------------------------------------------------------------------------------------------+
-|                                Data Access Layer (lib/db/queries/)                                 |
-|   users.sql / sessions.sql / messages.sql / conversation-turns.sql / memories.sql                  |
-+----------------------------------------------------------------------------------------------------+
-                                              |
-                                              v
-+----------------------------------------------------------------------------------------------------+
-|                                PostgreSQL Database (conversation_ai)                               |
-|   - public.users                (002_users.sql)              - Authentication & Profiles           |
-|   - public.sessions             (003_sessions.sql)           - Sessions & Project Isolation        |
-|   - public.messages             (004_messages.sql)           - Exact Turns & Full-Text Search      |
-|   - public.conversation_turns   (005_conversation_turns.sql) - HNSW pgvector (1536d) & Multi-turn  |
-|   - public.memories             (006_memories.sql)           - Key Integrity, Status & Deduplication|
-+----------------------------------------------------------------------------------------------------+
+Browser (localhost:3001)
+  │
+  ▼
+Frontend Next.js App (client/)
+  └─ client/app/api/v1/[...path]/route.ts  (Catch-all BFF proxy; streams text/event-stream)
+       │
+       ▼
+Backend Next.js App (localhost:3000)
+  ├─ middleware.ts                  (Allow-listed CORS via CORS_ALLOWED_ORIGINS)
+  ├─ app/api/v1/**/route.ts         (withApiHandler + requireUser + Postgres rate limiter)
+  ├─ lib/modules/*                  (Service facade layer)
+  ├─ lib/chat/orchestrator.ts       (Atomic turn lifecycle + idempotency + SSE streaming)
+  │    ├─ lib/chat/context-builder.ts + token-budget.ts
+  │    ├─ lib/agent/runtime.ts      (LangGraph StateGraph + ToolExecutor)
+  │    └─ lib/db/queries/*          (Parameterized raw SQL via pg Pool)
+  └─ scripts/worker.ts              (FOR UPDATE SKIP LOCKED polling worker)
 ```
 
 ---
 
-## Key Architectural Principles
+## 1. Chat Turn Execution Lifecycle (`lib/chat/orchestrator.ts`)
 
-1. **API-First & Headless Separation**:
-   - The application functions as an autonomous API engine under `/api/v1/`.
-   - All presentation views and components reside in `client/` and interact exclusively through `/api/v1/` endpoints.
+1. **Ownership & Rate Limit**: Routes authenticate with `requireUser` (Supabase Auth JWT or local HS256 JWT checked against `public.revoked_tokens`) and enforce `enforceRateLimit` via `public.rate_limit_buckets`.
+2. **Atomic Turn Initialization (`initializeChatTurnMessages`)**: Inside a transaction, inserts or resolves the `user` message by `(session_id, client_turn_id)` and creates/locks the paired `assistant` message with `status = 'pending'`.
+   - If the turn already completed, returns the cached assistant reply immediately (idempotency).
+   - If a previous attempt failed (`status = 'failed'`), resets the row to `pending` so retries do not create duplicate assistant messages.
+3. **Context Assembly (`buildConversationContext`)**:
+   - Hybrid long-term memory retrieval (`retrieveRelevantMemoriesForContext`: vector cosine distance `<= 0.55` + FTS).
+   - Cross-session turn retrieval (`searchUserHistory`: HNSW-compatible CTE `<=>`, PL/pgSQL `cosine_distance`, or `websearch_to_tsquery` FTS).
+   - Last 12 completed messages in the active session.
+   - Model-aware `enforceTokenBudget`, accounting for `DEFAULT_SYSTEM_PROMPT`, agent instructions, and registered tool schemas. Throws HTTP `400 MESSAGE_TOO_LARGE` if the prompt exceeds budget.
+4. **LangGraph Agent Execution (`AgentRuntime.run`)**:
+   - Uses a fresh `attemptId` per run so failed retries never load corrupted partial checkpoint state.
+   - `understand_objective` replaces the system prompt cleanly without duplicating message history.
+   - `agent_decision` compacts older tool observations if multi-step tool outputs approach the model context limit, then invokes `LLMRouter` (with exponential retry + fallback chain).
+   - `invoke_tools` enforces `maxToolExecutions` across all calls, detects repeated `(name, canonicalArgs)` pairs across the entire run, emits native `assistant.tool_calls` + `role: "tool"` messages (or ReAct text when in text fallback mode), and runs `ToolExecutor.executeTool`.
+   - On `ProviderError` or `finishReason === "error"`, marks the assistant message `status = 'failed'`, skips turn indexing and memory extraction, and surfaces HTTP `502` so the client can safely retry.
+5. **Post-Turn Indexing & Background Extraction**:
+   - Completed turns are indexed inline into `public.conversation_turns`; on embedding failure, a `turn_indexing` job is enqueued for retry.
+   - A `memory_extraction` job is enqueued for the background worker (`scripts/worker.ts`).
 
-2. **Thin Route Handlers & Rich Domain Services**:
-   - HTTP routes in `app/api/v1/` are strictly controllers: they authenticate, parse/validate request bodies via Zod, invoke the domain service (`lib/modules/`), and wrap the response via `lib/api/responses.ts`.
-   - Business logic, transactional workflows, and cross-model orchestration live in `lib/modules/`.
+---
 
-3. **Standardized Response and Error Envelope**:
-   - Every endpoint produces predictable JSON:
-     - Success: `{ "success": true, "data": ..., "meta": { "timestamp": "...", "requestId": "..." } }`
-     - Error: `{ "success": false, "error": { "code": "...", "message": "...", "details": ... } }`
+## 2. Security & Approval Architecture
 
-4. **Multi-Tiered Context Engineering & Agentic Patterns**:
-   - Dynamic token budgeting prevents token bloat and context exhaustion.
-   - Long-term memory extraction and transactional superseding (`status = 'superseded'`).
-   - Cross-session retrieval powered by 1536-dimensional native `pgvector` HNSW index (`<=>` cosine distance operator) with fallback to custom SQL math and full-text search.
-
-5. **Model Context Protocol (MCP) Integration**:
-   - Exposes standardized tool discovery (`list_tools`) and tool execution (`call_tool`) at `/api/v1/mcp` for agent interoperability.
-
-6. **Model-by-Model Database Migrations**:
-   - Single-model migrations in `supabase/migrations/001_...` to `006_...` keep schema evolution transparent, atomic, and maintainable.
+- **Tool-Level Approval Boundary (`ToolExecutor.executeTool`)**: Tools marked `requiresApproval: true` (`gmail_trash_email`, `gmail_archive_email`, `gmail_delete_draft`) cannot execute directly from either LangGraph or `/api/v1/mcp`. Instead, `ToolExecutor` records a `waiting_for_approval` entry in `public.pending_actions` with a canonical SHA-256 `content_hash` and returns `APPROVAL_REQUIRED:<actionId>`.
+- **Email Sending**: `gmail_send_email` is intentionally absent from `ToolRegistry`. Drafts (`gmail_create_draft`) create a `pending_actions` row, and actual sending occurs exclusively through `POST /api/v1/actions/:id/approve` (requiring a valid `contentHash` and row-level `FOR UPDATE` lock).
+- **OAuth 2.0 CSRF Protection (`lib/integrations/gmail/gmail-oauth.ts`)**: `connect` persists a single-use cryptographic `nonce` in `public.oauth_states` and sets an `httpOnly` `gmail_oauth_nonce` cookie. The `callback` route requires an authenticated user (`requireUser`), verifies the HMAC state, checks user ID + cookie nonce equality, and atomically deletes the nonce from `public.oauth_states`.
+- **Untrusted Content Delimiters**: Email headers and bodies are stripped of control characters / embedded delimiter tokens and wrapped in randomized per-call boundary markers (`[Untrusted Email Content (<hex>)]`) to mitigate indirect prompt injection.

@@ -22,18 +22,26 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
 
   beforeAll(async () => {
     await query("DELETE FROM public.conversation_turns WHERE user_id = $1", [testUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)", [testUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)",
+      [testUserId]
+    );
     await query("DELETE FROM public.sessions WHERE user_id = $1", [testUserId]);
     await query("DELETE FROM public.users WHERE id = $1", [testUserId]);
 
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'inline_test@example.com')", [testUserId]);
+    await query("INSERT INTO public.users (id, email) VALUES ($1, 'inline_test@example.com')", [
+      testUserId,
+    ]);
     const session = await createSessionForUser(testUserId, "Inline Indexing Session");
     sessionId = session.id;
   });
 
   afterAll(async () => {
     await query("DELETE FROM public.conversation_turns WHERE user_id = $1", [testUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)", [testUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)",
+      [testUserId]
+    );
     await query("DELETE FROM public.sessions WHERE user_id = $1", [testUserId]);
     await query("DELETE FROM public.users WHERE id = $1", [testUserId]);
     setEmbeddingServiceForTest(null);
@@ -45,7 +53,11 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
   });
 
   it("should successfully generate inline embedding and persist native 1536-dim vector", async () => {
-    const userMsg = await insertUserMessage(sessionId, "How do we configure database connection pooling?", "turn-success-1");
+    const userMsg = await insertUserMessage(
+      sessionId,
+      "How do we configure database connection pooling?",
+      "turn-success-1"
+    );
     const asstMsg = await insertAssistantMessage(
       sessionId,
       "We recommend setting connection pool size to 20.",
@@ -85,13 +97,19 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
     );
 
     expect(turnRow.rows[0].status).toBe("completed");
-    expect(turnRow.rows[0].embedding_model).toBe(process.env.EMBEDDING_MODEL || "text-embedding-3-small");
+    expect(turnRow.rows[0].embedding_model).toBe(
+      process.env.EMBEDDING_MODEL || "text-embedding-3-small"
+    );
     expect(turnRow.rows[0].embedding_len).toBe(1536);
     expect(turnRow.rows[0].has_vector).toBe(true);
   });
 
   it("should prevent duplicate indexing on identical (session_id, client_turn_id)", async () => {
-    const userMsg = await insertUserMessage(sessionId, "Updated content for idempotency check", "turn-idempotent-1");
+    const userMsg = await insertUserMessage(
+      sessionId,
+      "Updated content for idempotency check",
+      "turn-idempotent-1"
+    );
     const asstMsg = await insertAssistantMessage(
       sessionId,
       "First assistant response",
@@ -136,7 +154,9 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
 
   it("should handle HTTP 429 rate limit error gracefully and record status='failed' with no fake vector", async () => {
     class RateLimitedEmbeddingService implements EmbeddingService {
-      getDimensions() { return 1536; }
+      getDimensions() {
+        return 1536;
+      }
       async generateEmbedding(): Promise<number[] | null> {
         throw new Error("HTTP 429 Too Many Requests: Rate limit exceeded");
       }
@@ -187,7 +207,9 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
 
   it("should handle network timeout gracefully without throwing or breaking chat", async () => {
     class TimeoutEmbeddingService implements EmbeddingService {
-      getDimensions() { return 1536; }
+      getDimensions() {
+        return 1536;
+      }
       async generateEmbedding(): Promise<number[] | null> {
         throw new Error("Connection timed out after 5000ms");
       }
@@ -229,7 +251,9 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
 
   it("should preserve conversation persistence in orchestrator even when embedding fails", async () => {
     class FailingEmbeddingService implements EmbeddingService {
-      getDimensions() { return 1536; }
+      getDimensions() {
+        return 1536;
+      }
       async generateEmbedding(): Promise<number[] | null> {
         throw new Error("OpenAI Embedding endpoint 500 Internal Server Error");
       }
@@ -268,7 +292,11 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
   it("should fall back to full-text search when embedding is disabled or unavailable", async () => {
     // Re-index a completed turn with mock embeddings
     setEmbeddingServiceForTest(new MockEmbeddingProvider(1536));
-    const userMsg = await insertUserMessage(sessionId, "Redis caching with high availability", "turn-fts-1");
+    const userMsg = await insertUserMessage(
+      sessionId,
+      "Redis caching with high availability",
+      "turn-fts-1"
+    );
     const asstMsg = await insertAssistantMessage(
       sessionId,
       "Redis sentinel or cluster mode provides failover",
@@ -295,8 +323,12 @@ describe("MVP Inline Indexing, pgvector Storage, and Error Resilience", () => {
 
     // Disable embeddings to trigger FTS fallback
     class DisabledEmbeddingService implements EmbeddingService {
-      getDimensions() { return 1536; }
-      async generateEmbedding(): Promise<number[] | null> { return null; }
+      getDimensions() {
+        return 1536;
+      }
+      async generateEmbedding(): Promise<number[] | null> {
+        return null;
+      }
     }
     setEmbeddingServiceForTest(new DisabledEmbeddingService());
 

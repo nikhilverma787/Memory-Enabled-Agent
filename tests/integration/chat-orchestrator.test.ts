@@ -14,12 +14,17 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
   let sessionId: string;
 
   beforeAll(async () => {
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)", [userId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)",
+      [userId]
+    );
     await query("DELETE FROM public.memories WHERE user_id = $1", [userId]);
     await query("DELETE FROM public.sessions WHERE user_id = $1", [userId]);
     await query("DELETE FROM public.users WHERE id = $1", [userId]);
 
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'chat_orch@example.com')", [userId]);
+    await query("INSERT INTO public.users (id, email) VALUES ($1, 'chat_orch@example.com')", [
+      userId,
+    ]);
     const session = await createSessionForUser(userId, "New chat");
     sessionId = session.id;
 
@@ -28,7 +33,10 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)", [userId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)",
+      [userId]
+    );
     await query("DELETE FROM public.memories WHERE user_id = $1", [userId]);
     await query("DELETE FROM public.sessions WHERE user_id = $1", [userId]);
     await query("DELETE FROM public.users WHERE id = $1", [userId]);
@@ -48,7 +56,7 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
     expect(turn.userMessage.role).toBe("user");
     expect(turn.userMessage.content).toBe("Explain how to read a CSV file in Python.");
     expect(turn.assistantMessage.role).toBe("assistant");
-    expect(turn.assistantMessage.content).toContain("csv");
+    expect(turn.assistantMessage.content.toLowerCase()).toContain("csv");
     expect(turn.usage).toHaveProperty("inputTokens");
     expect(turn.usage).toHaveProperty("latencyMs");
 
@@ -61,7 +69,9 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
     expect(saved[1].api_metadata).toBeDefined();
 
     // Verify session title auto-updated from "New chat"
-    const sessionCheck = await query("SELECT title FROM public.sessions WHERE id = $1", [sessionId]);
+    const sessionCheck = await query("SELECT title FROM public.sessions WHERE id = $1", [
+      sessionId,
+    ]);
     expect(sessionCheck.rows[0].title).not.toBe("New chat");
     expect(sessionCheck.rows[0].title).toContain("CSV");
   });
@@ -121,9 +131,7 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
     });
 
     // Count occurrences of the current prompt in user messages
-    const userOccurrences = context.filter(
-      (m) => m.role === "user" && m.content === prompt
-    );
+    const userOccurrences = context.filter((m) => m.role === "user" && m.content === prompt);
     expect(userOccurrences.length).toBe(1);
   });
 });

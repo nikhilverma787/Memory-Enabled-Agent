@@ -124,8 +124,8 @@ export const MemoryList: FC<MemoryListProps> = ({
             {search
               ? "No memories match your search filter."
               : categoryFilter !== "all"
-              ? `You have no ${categoryFilter} memories saved yet.`
-              : "You haven't saved any long-term memories yet."}
+                ? `You have no ${categoryFilter} memories saved yet.`
+                : "You haven't saved any long-term memories yet."}
           </p>
           {!search && (
             <Button onClick={handleOpenAdd} size="sm" variant="outline" className="mt-4">

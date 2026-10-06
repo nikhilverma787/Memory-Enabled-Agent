@@ -4,6 +4,8 @@ import { historyService } from "@/lib/modules/history/history.service";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
 
+import { enforceRateLimit } from "@/lib/security/rate-limiter";
+
 const historySearchSchema = z.object({
   query: z.string().trim().min(1, "Search query cannot be empty").max(500),
   sessionId: z.string().uuid().optional(),
@@ -12,6 +14,7 @@ const historySearchSchema = z.object({
 
 export const GET = withApiHandler(async (req: Request) => {
   const user = await requireUser(req);
+  await enforceRateLimit(`history:${user.id}`, { maxRequests: 30, windowMs: 60000 });
   const url = new URL(req.url);
 
   const parsed = historySearchSchema.parse({
@@ -26,6 +29,7 @@ export const GET = withApiHandler(async (req: Request) => {
 
 export const POST = withApiHandler(async (req: Request) => {
   const user = await requireUser(req);
+  await enforceRateLimit(`history:${user.id}`, { maxRequests: 30, windowMs: 60000 });
   const body = await req.json();
   const parsed = historySearchSchema.parse(body);
 

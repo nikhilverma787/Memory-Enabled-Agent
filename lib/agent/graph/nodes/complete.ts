@@ -5,10 +5,11 @@ import { logger } from "@/lib/observability/logger";
 export function createCompleteTaskNode(router?: LLMRouter) {
   const llmRouter = router || getLLMRouter();
 
-  return async function completeTask(
-    state: AgentStateType
-  ): Promise<AgentStateUpdate> {
-    const isMaxSteps = state.status === "max_steps" || state.finishReason === "max_steps" || state.currentStep >= state.maxSteps;
+  return async function completeTask(state: AgentStateType): Promise<AgentStateUpdate> {
+    const isMaxSteps =
+      state.status === "max_steps" ||
+      state.finishReason === "max_steps" ||
+      state.currentStep >= state.maxSteps;
 
     // If max steps reached, synthesize from observations
     if (isMaxSteps && (!state.finalResponse || state.finishReason !== "max_steps")) {
@@ -35,6 +36,8 @@ export function createCompleteTaskNode(router?: LLMRouter) {
           status: "max_steps",
           finishReason: "max_steps",
           finalResponse: finalContent || "Completed task based on observations.",
+          lastProvider: finalGen.provider,
+          lastModel: finalGen.model,
           usage: finalGen.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         };
       } catch (err) {

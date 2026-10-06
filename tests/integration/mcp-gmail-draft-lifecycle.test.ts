@@ -2,8 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { query } from "@/lib/db/client";
 import { getToolRegistry } from "@/lib/agent/tools/registry";
 import { ToolExecutionContext } from "@/lib/agent/types";
-import { gmailOAuth } from "@/lib/integrations/gmail/gmail-oauth";
-import { generateOAuthState } from "@/lib/security/encryption";
+import { gmailOAuth, createMockOAuthTokenExchanger } from "@/lib/integrations/gmail/gmail-oauth";
 
 describe("Gmail MCP Complete Draft Lifecycle & Tools Suite", () => {
   let testUserId: string;
@@ -28,8 +27,12 @@ describe("Gmail MCP Complete Draft Lifecycle & Tools Suite", () => {
     testSessionId = sessionRes.rows[0].id;
 
     // Connect mock Gmail for testUserId
-    const state = generateOAuthState(testUserId);
-    await gmailOAuth.exchangeCodeForTokens("mock-auth-code-123", state);
+    gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("draft-test@gmail.com"));
+    const { state, nonce } = await gmailOAuth.createAuthorizationUrl(testUserId);
+    await gmailOAuth.exchangeCodeForTokens("mock-auth-code-123", state, {
+      expectedUserId: testUserId,
+      expectedNonce: nonce,
+    });
 
     ctx = {
       userId: testUserId,

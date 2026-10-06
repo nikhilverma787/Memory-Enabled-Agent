@@ -23,14 +23,26 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
 
   beforeAll(async () => {
     // Clean up test data
-    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userIdAlice, userIdBob]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userIdAlice, userIdBob]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userIdAlice, userIdBob]);
 
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'agent_alice@example.com'), ($2, 'agent_bob@example.com')", [userIdAlice, userIdBob]);
+    await query(
+      "INSERT INTO public.users (id, email) VALUES ($1, 'agent_alice@example.com'), ($2, 'agent_bob@example.com')",
+      [userIdAlice, userIdBob]
+    );
 
     const sessA = await createSessionForUser(userIdAlice, "Alice Session");
     sessionAlice = sessA.id;
@@ -39,10 +51,19 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userIdAlice, userIdBob]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userIdAlice, userIdBob]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userIdAlice, userIdBob]);
     await closeDbPool();
@@ -128,7 +149,28 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
   });
 
   it("should execute a full multi-step agent ReAct loop with tool call, observation, and final answer", async () => {
-    const mockProvider = new MockLLMProvider();
+    const mockProvider = new MockLLMProvider({
+      customHandler: (input, attempt) => {
+        const last = input.messages[input.messages.length - 1]?.content || "";
+        if (attempt === 1) {
+          return {
+            content:
+              'Thought: Calculating expression.\nAction: calculate\nAction Input: {"expression":"25 * 4"}',
+            provider: "mock-provider",
+            model: "mock-model",
+            usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+            latencyMs: 1,
+          };
+        }
+        return {
+          content: `Final Answer: Based on the observation: ${last}`,
+          provider: "mock-provider",
+          model: "mock-model",
+          usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+          latencyMs: 1,
+        };
+      },
+    });
     const providerRegistry = new ProviderRegistry();
     providerRegistry.register(mockProvider);
     const router = new LLMRouter(providerRegistry, { primaryProvider: "mock-provider" });
@@ -152,7 +194,16 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
   });
 
   it("should interrupt and prevent infinite tool loops when same tool & args are called repeatedly", async () => {
-    const mockProvider = new MockLLMProvider();
+    const mockProvider = new MockLLMProvider({
+      customHandler: () => ({
+        content:
+          'Thought: Repeating calculation.\nAction: calculate\nAction Input: {"expression":"1 + 1"}',
+        provider: "mock-provider",
+        model: "mock-model",
+        usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+        latencyMs: 1,
+      }),
+    });
     const providerRegistry = new ProviderRegistry();
     providerRegistry.register(mockProvider);
     const router = new LLMRouter(providerRegistry, { primaryProvider: "mock-provider" });
@@ -205,7 +256,7 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
 
     expect(turnResult.sessionId).toBe(sessionAlice);
     expect(turnResult.assistantMessage.role).toBe("assistant");
-    expect(turnResult.assistantMessage.content).toContain("csv");
+    expect(turnResult.assistantMessage.content.toLowerCase()).toContain("csv");
     expect(turnResult.usage).toHaveProperty("totalTokens");
     expect(turnResult.agent).toBeDefined();
     expect(turnResult.agent).toHaveProperty("steps");

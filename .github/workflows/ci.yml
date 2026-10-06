@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conversation_ai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/conversation_ai
+      AUTH_SECRET: ci-test-auth-secret-key-minimum-32-bytes
+      DEV_AUTH_SECRET: ci-test-auth-secret-key-minimum-32-bytes
+      ENCRYPTION_SECRET: ci-test-encryption-secret-min-32-bytes
+      LLM_PROVIDER: mock
+      EMBEDDING_PROVIDER: mock
+      EMBEDDING_DIMENSIONS: 1536
+      NEXT_PUBLIC_API_URL: http://localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3001
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - run: npm ci
+
+      - name: Run database migrations
+        run: npm run db:migrate
+
+      - name: Generate Next.js type definitions
+        run: npx next typegen && npx next typegen client
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Format check
+        run: npm run format
+
+      - name: Unit tests (no DB)
+        run: npm run test:unit
+
+      - name: Integration tests (PostgreSQL + pgvector)
+        run: npm run test:integration
+
+      - name: Production build
+        run: npm run build

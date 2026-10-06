@@ -69,18 +69,11 @@ describe("Token Budget Enforcement", () => {
     const hugeMessage = "A".repeat(20000);
 
     expect(() =>
-      enforceTokenBudget(
-        systemPrompt,
-        [],
-        [],
-        [],
-        hugeMessage,
-        {
-          maxContextTokens: 1000,
-          reservedOutputTokens: 200,
-          safetyMarginTokens: 100,
-        }
-      )
+      enforceTokenBudget(systemPrompt, [], [], [], hugeMessage, {
+        maxContextTokens: 1000,
+        reservedOutputTokens: 200,
+        safetyMarginTokens: 100,
+      })
     ).toThrow(/too large/);
   });
 });

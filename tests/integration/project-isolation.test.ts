@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, beforeAll, afterAll } from "vitest";
 import { query } from "@/lib/db/client";
 import { createSessionForUser } from "@/lib/db/queries/sessions";
 import { insertUserMessage, insertAssistantMessage } from "@/lib/db/queries/messages";
-import { indexConversationTurn, searchCrossSessionTurns } from "@/lib/db/queries/conversation-turns";
+import {
+  indexConversationTurn,
+  searchCrossSessionTurns,
+} from "@/lib/db/queries/conversation-turns";
 import { createMemoryForUser, retrieveRelevantMemoriesForContext } from "@/lib/db/queries/memories";
 import { buildConversationContext } from "@/lib/chat/context-builder";
 import { setEmbeddingServiceForTest, MockEmbeddingProvider } from "@/lib/retrieval/embeddings";
@@ -21,8 +24,14 @@ describe("Strict User Context Isolation & Cross-Session Retrieval", () => {
 
   beforeEach(async () => {
     // Clean up test data for Alice and Bob
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [aliceUserId, bobUserId]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      aliceUserId,
+      bobUserId,
+    ]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [aliceUserId, bobUserId]
+    );
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [aliceUserId, bobUserId]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [aliceUserId, bobUserId]);
@@ -37,8 +46,21 @@ describe("Strict User Context Isolation & Cross-Session Retrieval", () => {
   it("should isolate Alice conversation history from Bob queries", async () => {
     // Alice creates Session 1 and discusses PostgreSQL
     const sessionAlice1 = await createSessionForUser(aliceUserId, "Alice Database Setup");
-    const uMsgAlice = await insertUserMessage(sessionAlice1.id, "Configuring PostgreSQL pool size to 20 connections", "alice-t1");
-    const aMsgAlice = await insertAssistantMessage(sessionAlice1.id, "Noted. Database pool size is set to 20.", "mock", "mock-model", undefined, {}, "completed", uMsgAlice.id);
+    const uMsgAlice = await insertUserMessage(
+      sessionAlice1.id,
+      "Configuring PostgreSQL pool size to 20 connections",
+      "alice-t1"
+    );
+    const aMsgAlice = await insertAssistantMessage(
+      sessionAlice1.id,
+      "Noted. Database pool size is set to 20.",
+      "mock",
+      "mock-model",
+      undefined,
+      {},
+      "completed",
+      uMsgAlice.id
+    );
     await indexConversationTurn({
       userId: aliceUserId,
       sessionId: sessionAlice1.id,

@@ -1,8 +1,21 @@
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
+export interface ChatToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+  extra_content?: Record<string, unknown>;
+}
+
 export interface ChatMessage {
   role: ChatRole;
   content: string;
+  tool_calls?: ChatToolCall[];
+  tool_call_id?: string;
+  name?: string;
 }
 
 export interface GenerateInput {
@@ -35,14 +48,7 @@ export interface GenerateResult {
   usage: TokenUsage;
   finishReason?: string;
   latencyMs: number;
-  toolCalls?: Array<{
-    id: string;
-    type: "function";
-    function: {
-      name: string;
-      arguments: string;
-    };
-  }>;
+  toolCalls?: ChatToolCall[];
 }
 
 export interface LLMProvider {

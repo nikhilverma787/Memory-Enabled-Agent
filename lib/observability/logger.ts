@@ -83,11 +83,15 @@ export class StructuredLogger {
   }
 
   error(message: string, error?: unknown, context: LogContext = {}) {
-    const errorDetails =
-      error instanceof Error
-        ? { errorName: error.name, errorMessage: error.message, stack: error.stack }
-        : { errorMessage: String(error) };
-    this.log("error", message, { ...context, ...errorDetails });
+    let errorDetails: Record<string, unknown> = {};
+    if (error instanceof Error) {
+      errorDetails = { errorName: error.name, errorMessage: error.message, stack: error.stack };
+    } else if (error && typeof error === "object" && !Array.isArray(error)) {
+      errorDetails = error as Record<string, unknown>;
+    } else if (error !== undefined) {
+      errorDetails = { errorMessage: String(error) };
+    }
+    this.log("error", message, { ...errorDetails, ...context });
   }
 }
 

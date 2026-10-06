@@ -24,7 +24,7 @@ if [ "$STATUS" -ne 200 ]; then echo "FAILED"; exit 1; fi
 
 # 2. SIGNUP
 echo -e "\n--> [2/22] Testing POST /api/v1/auth/signup"
-SIGNUP_RES=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST "$BASE_URL/api/v1/auth/signup" \
+SIGNUP_RES=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST "$BASE_URL/api/v1/auth/signup?mode=token" \
   -H "Content-Type: application/json" \
   -d "{\"email\":\"$TEST_EMAIL\",\"password\":\"$TEST_PASS\",\"displayName\":\"$TEST_NAME\"}")
 STATUS=$(echo "$SIGNUP_RES" | grep "HTTP_STATUS" | cut -d':' -f2)
@@ -39,7 +39,7 @@ echo "Captured Token: ${TOKEN:0:20}... | User ID: $USER_ID"
 
 # 3. LOGIN
 echo -e "\n--> [3/22] Testing POST /api/v1/auth/login"
-LOGIN_RES=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST "$BASE_URL/api/v1/auth/login" \
+LOGIN_RES=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X POST "$BASE_URL/api/v1/auth/login?mode=token" \
   -H "Content-Type: application/json" \
   -d "{\"email\":\"$TEST_EMAIL\",\"password\":\"$TEST_PASS\"}")
 STATUS=$(echo "$LOGIN_RES" | grep "HTTP_STATUS" | cut -d':' -f2)

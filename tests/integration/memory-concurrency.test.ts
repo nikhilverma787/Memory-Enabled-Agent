@@ -125,12 +125,20 @@ describe("Memory Lifecycle, Key Uniqueness, and Concurrency Integrity", () => {
     expect(v2?.key).toBe("conn_limit");
 
     // 2. Second attempt to supersede the already superseded v1 must fail (returns null)
-    const secondAttempt = await supersedeMemoryForUser(aliceUserId, mem.id, "Conflicting connection limit 99");
+    const secondAttempt = await supersedeMemoryForUser(
+      aliceUserId,
+      mem.id,
+      "Conflicting connection limit 99"
+    );
     expect(secondAttempt).toBeNull();
 
     // 3. Attempt to supersede a soft-deleted memory must fail
     await deleteMemoryForUser(aliceUserId, v2!.id);
-    const deleteAttempt = await supersedeMemoryForUser(aliceUserId, v2!.id, "Cannot supersede deleted memory");
+    const deleteAttempt = await supersedeMemoryForUser(
+      aliceUserId,
+      v2!.id,
+      "Cannot supersede deleted memory"
+    );
     expect(deleteAttempt).toBeNull();
   });
 
@@ -161,10 +169,14 @@ describe("Memory Lifecycle, Key Uniqueness, and Concurrency Integrity", () => {
   });
 
   it("should atomically roll back superseding if replacement insertion fails", async () => {
-    const mem = await createMemoryForUser(aliceUserId, "Protected database endpoint: primary.db.internal", {
-      category: "global",
-      key: "primary_endpoint",
-    });
+    const mem = await createMemoryForUser(
+      aliceUserId,
+      "Protected database endpoint: primary.db.internal",
+      {
+        category: "global",
+        key: "primary_endpoint",
+      }
+    );
 
     let errorThrown = false;
     try {

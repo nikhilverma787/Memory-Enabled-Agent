@@ -3,6 +3,7 @@ import { ProviderError } from "./errors";
 import { isRetryableError, sleepWithJitter, defaultRetryConfig } from "./retry-policy";
 import { ProviderRegistry, getProviderRegistry } from "./registry";
 import { getEnv } from "@/lib/env";
+import { logger } from "@/lib/observability/logger";
 
 export interface AttemptDiagnostic {
   provider: string;
@@ -57,13 +58,22 @@ export class LLMRouter {
       process.env.ALLOW_MOCK_LLM !== "true" &&
       process.env.PLAYWRIGHT_TEST !== "true"
     ) {
-      throw new Error("Invalid production configuration: 'mock' LLM provider cannot be used in production without ALLOW_MOCK_LLM=true.");
+      throw new Error(
+        "Invalid production configuration: 'mock' LLM provider cannot be used in production without ALLOW_MOCK_LLM=true."
+      );
     }
 
-    const enableFallback = this.config?.enableFallback !== undefined ? this.config.enableFallback : env.LLM_ENABLE_FALLBACK;
-    const fallbackIds = this.config?.fallbackProviders || (env.LLM_FALLBACK_PROVIDERS
-      ? env.LLM_FALLBACK_PROVIDERS.split(",").map((s) => s.trim()).filter(Boolean)
-      : ["fallback"]);
+    const enableFallback =
+      this.config?.enableFallback !== undefined
+        ? this.config.enableFallback
+        : env.LLM_ENABLE_FALLBACK;
+    const fallbackIds =
+      this.config?.fallbackProviders ||
+      (env.LLM_FALLBACK_PROVIDERS
+        ? env.LLM_FALLBACK_PROVIDERS.split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : ["fallback"]);
 
     const providerChain: string[] = [primaryId];
     if (enableFallback) {
@@ -79,7 +89,7 @@ export class LLMRouter {
     for (const providerId of providerChain) {
       const provider = this.registry.get(providerId);
       if (!provider) {
-        console.warn(`Configured provider "${providerId}" not found in registry. Skipping.`);
+        logger.warn("Configured LLM provider not found in registry; skipping", { providerId });
         continue;
       }
 
@@ -111,8 +121,8 @@ export class LLMRouter {
             error instanceof ProviderError && error.code === "TIMEOUT"
               ? "timeout"
               : error instanceof ProviderError && error.code === "RATE_LIMIT"
-              ? "rate_limit"
-              : "failed";
+                ? "rate_limit"
+                : "failed";
 
           attempts.push({
             provider: providerId,
@@ -135,6 +145,10 @@ export class LLMRouter {
     }
 
     const lastError = attempts[attempts.length - 1]?.error || "All providers failed";
+    logger.error("All configured LLM providers failed", {
+      primaryProvider: primaryId,
+      attempts,
+    });
     throw new ProviderError(
       `All configured LLM providers failed. Last error: ${lastError}`,
       "UNAVAILABLE",

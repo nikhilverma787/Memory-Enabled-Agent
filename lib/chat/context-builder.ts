@@ -3,7 +3,17 @@ import { DEFAULT_SYSTEM_PROMPT } from "./prompts";
 import { retrieveRelevantMemoriesForContext } from "@/lib/db/queries/memories";
 import { searchUserHistory } from "@/lib/retrieval/history-search";
 import { getRecentMessagesForContext } from "@/lib/db/queries/messages";
-import { enforceTokenBudget, estimateTokens, estimateMessagesTokens, TokenBudgetConfig } from "./token-budget";
+import {
+  enforceTokenBudget,
+  estimateTokens,
+  estimateMessagesTokens,
+  estimateToolsTokens,
+  getTokenBudgetConfigForModel,
+  TokenBudgetConfig,
+} from "./token-budget";
+import { getToolRegistry } from "@/lib/agent/tools/registry";
+import { buildAgentSystemInstruction } from "@/lib/agent/graph/nodes/understand";
+import { logger } from "@/lib/observability/logger";
 
 export interface ContextDiagnostics {
   sourcesQueried: {
@@ -13,7 +23,7 @@ export interface ContextDiagnostics {
   };
   retrievalMethod: {
     crossSession: "vector" | "keyword" | "none";
-    memories: "keyword_fts" | "none";
+    memories: "hybrid_vector_fts" | "keyword_fts" | "none";
   };
   memoriesEvaluated: {
     candidateCount: number;
@@ -28,6 +38,7 @@ export interface ContextDiagnostics {
   };
   tokenUsage: {
     systemPrompt: number;
+    agentInstructionsAndTools: number;
     userPrompt: number;
     recentMessages: number;
     memories: number;
@@ -66,12 +77,19 @@ export async function buildConversationContext(input: BuildContextInput): Promis
   let contextualCount = 0;
   const startMem = Date.now();
 
+  let memoryMethod: "hybrid_vector_fts" | "keyword_fts" | "none" = "none";
+
   try {
     const memories = await retrieveRelevantMemoriesForContext(userId, currentMessage, {
       maxGlobal: 3,
       maxContextual: 3,
     });
     candidateMemoriesCount = memories.length;
+    if (memories.length > 0) {
+      memoryMethod = memories.some((m) => Boolean(m.embedding_model))
+        ? "hybrid_vector_fts"
+        : "keyword_fts";
+    }
     for (const m of memories) {
       if (m.category === "global") globalCount++;
       else contextualCount++;
@@ -81,7 +99,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
       return `${prefix} ${m.content}`;
     });
   } catch (err) {
-    console.error("Warning: Failed to retrieve long-term memories for context:", err);
+    logger.warn("Failed to retrieve long-term memories for context", { error: String(err) });
     memoryStrings = [];
   }
   const memLatency = Date.now() - startMem;
@@ -90,11 +108,17 @@ export async function buildConversationContext(input: BuildContextInput): Promis
   let historicalStrings: string[] = [];
   let candidateHistoryCount = 0;
   const retrievedSessionIds: string[] = [];
+  let crossSessionMethod: "vector" | "keyword" | "none" = "none";
   const startHistory = Date.now();
 
   try {
     const historical = await searchUserHistory(userId, currentMessage, sessionId, 3);
     candidateHistoryCount = historical.length;
+    if (historical.length > 0) {
+      const firstMethod = historical[0].retrievalMethod;
+      crossSessionMethod =
+        firstMethod === "native_vector" || firstMethod === "custom_vector" ? "vector" : "keyword";
+    }
     for (const h of historical) {
       if (!retrievedSessionIds.includes(h.sessionId)) {
         retrievedSessionIds.push(h.sessionId);
@@ -106,7 +130,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
       return `[Session "${h.sessionTitle}" - ${h.role}]: ${cleanContent}`;
     });
   } catch (err) {
-    console.error("Warning: Failed to retrieve cross-session history for context:", err);
+    logger.warn("Failed to retrieve cross-session history for context", { error: String(err) });
     historicalStrings = [];
   }
   const historyLatency = Date.now() - startHistory;
@@ -120,14 +144,33 @@ export async function buildConversationContext(input: BuildContextInput): Promis
   }));
   const recentLatency = Date.now() - startRecent;
 
-  // 4. Enforce Token Budget
+  // 4. Enforce model-aware Token Budget (including agent system instructions and registered tool schemas)
+  const toolRegistry = getToolRegistry();
+  const agentInstructionText = buildAgentSystemInstruction(toolRegistry);
+  const providerTools = toolRegistry.listTools().map((t) => ({
+    type: "function" as const,
+    function: {
+      name: t.name,
+      description: t.description,
+      parameters: {
+        type: "object",
+        properties: t.inputSchema.properties || {},
+        required: t.inputSchema.required || [],
+      },
+    },
+  }));
+  const agentCoreOverheadTokens =
+    estimateTokens(agentInstructionText) + estimateToolsTokens(providerTools);
+  const effectiveTokenConfig = tokenConfig || getTokenBudgetConfigForModel();
+
   const budgeted = enforceTokenBudget(
     DEFAULT_SYSTEM_PROMPT,
     memoryStrings,
     historicalStrings,
     recentChatMessages,
     currentMessage,
-    tokenConfig
+    effectiveTokenConfig,
+    agentCoreOverheadTokens
   );
 
   // 5. Assemble system message with memory & history context sections wrapped in security boundaries
@@ -173,8 +216,8 @@ export async function buildConversationContext(input: BuildContextInput): Promis
       memories: true,
     },
     retrievalMethod: {
-      crossSession: candidateHistoryCount > 0 ? "vector" : "none",
-      memories: candidateMemoriesCount > 0 ? "keyword_fts" : "none",
+      crossSession: crossSessionMethod,
+      memories: memoryMethod,
     },
     memoriesEvaluated: {
       candidateCount: candidateMemoriesCount,
@@ -189,11 +232,15 @@ export async function buildConversationContext(input: BuildContextInput): Promis
     },
     tokenUsage: {
       systemPrompt: estimateTokens(systemMessage.content),
+      agentInstructionsAndTools: agentCoreOverheadTokens,
       userPrompt: estimateTokens(currentMessage),
       recentMessages: estimateMessagesTokens(budgeted.includedRecentMessages),
       memories: budgeted.includedMemories.reduce((sum, m) => sum + estimateTokens(m) + 2, 0),
-      historicalExcerpts: budgeted.includedHistoricalExcerpts.reduce((sum, h) => sum + estimateTokens(h) + 2, 0),
-      totalContext: estimateMessagesTokens(finalMessages),
+      historicalExcerpts: budgeted.includedHistoricalExcerpts.reduce(
+        (sum, h) => sum + estimateTokens(h) + 2,
+        0
+      ),
+      totalContext: estimateMessagesTokens(finalMessages) + agentCoreOverheadTokens,
     },
     latenciesMs: {
       memories: memLatency,

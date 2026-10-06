@@ -6,23 +6,27 @@ import { apiSuccess } from "@/lib/api/responses";
 
 type MemoryParams = { memoryId: string };
 
-export const PATCH = withApiHandler<MemoryParams>(async (req: Request, context: RouteContext<MemoryParams>) => {
-  const user = await requireUser(req);
-  const { memoryId } = await context.params;
-  const url = new URL(req.url);
+export const PATCH = withApiHandler<MemoryParams>(
+  async (req: Request, context: RouteContext<MemoryParams>) => {
+    const user = await requireUser(req);
+    const { memoryId } = await context.params;
+    const url = new URL(req.url);
 
-  const body = await req.json();
-  const parsed = updateMemorySchema.parse(body);
-  const supersedeQueryParam = url.searchParams.get("supersede") === "true";
+    const body = await req.json();
+    const parsed = updateMemorySchema.parse(body);
+    const supersedeQueryParam = url.searchParams.get("supersede") === "true";
 
-  const result = await memoryService.updateMemory(user.id, memoryId, parsed, supersedeQueryParam);
-  return apiSuccess(result);
-});
+    const result = await memoryService.updateMemory(user.id, memoryId, parsed, supersedeQueryParam);
+    return apiSuccess(result);
+  }
+);
 
-export const DELETE = withApiHandler<MemoryParams>(async (req: Request, context: RouteContext<MemoryParams>) => {
-  const user = await requireUser(req);
-  const { memoryId } = await context.params;
+export const DELETE = withApiHandler<MemoryParams>(
+  async (req: Request, context: RouteContext<MemoryParams>) => {
+    const user = await requireUser(req);
+    const { memoryId } = await context.params;
 
-  const result = await memoryService.deleteMemory(user.id, memoryId);
-  return apiSuccess(result);
-});
+    const result = await memoryService.deleteMemory(user.id, memoryId);
+    return apiSuccess(result);
+  }
+);

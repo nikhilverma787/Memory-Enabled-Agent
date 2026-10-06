@@ -2,11 +2,15 @@ import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import crypto from "node:crypto";
 import { query } from "@/lib/db/client";
 import { GET as handleHealthV1 } from "@/app/api/v1/health/route";
+import { GET as handleDiagnosticsV1 } from "@/app/api/v1/admin/diagnostics/route";
 import { POST as handleSignupV1 } from "@/app/api/v1/auth/signup/route";
 import { POST as handleLoginV1 } from "@/app/api/v1/auth/login/route";
 import { GET as handleMeV1 } from "@/app/api/v1/auth/me/route";
 import { POST as handleLogoutV1 } from "@/app/api/v1/auth/logout/route";
-import { GET as handleSessionsGetV1, POST as handleSessionsPostV1 } from "@/app/api/v1/sessions/route";
+import {
+  GET as handleSessionsGetV1,
+  POST as handleSessionsPostV1,
+} from "@/app/api/v1/sessions/route";
 import {
   GET as handleSessionItemGetV1,
   PATCH as handleSessionItemPatchV1,
@@ -15,9 +19,18 @@ import {
 import { GET as handleSessionMessagesV1 } from "@/app/api/v1/sessions/[sessionId]/messages/route";
 import { POST as handleChatV1 } from "@/app/api/v1/chat/route";
 import { POST as handleChatContextV1 } from "@/app/api/v1/chat/context/route";
-import { GET as handleHistorySearchGetV1, POST as handleHistorySearchPostV1 } from "@/app/api/v1/history/search/route";
-import { GET as handleMemoriesGetV1, POST as handleMemoriesPostV1 } from "@/app/api/v1/memories/route";
-import { PATCH as handleMemoryItemPatchV1, DELETE as handleMemoryItemDeleteV1 } from "@/app/api/v1/memories/[memoryId]/route";
+import {
+  GET as handleHistorySearchGetV1,
+  POST as handleHistorySearchPostV1,
+} from "@/app/api/v1/history/search/route";
+import {
+  GET as handleMemoriesGetV1,
+  POST as handleMemoriesPostV1,
+} from "@/app/api/v1/memories/route";
+import {
+  PATCH as handleMemoryItemPatchV1,
+  DELETE as handleMemoryItemDeleteV1,
+} from "@/app/api/v1/memories/[memoryId]/route";
 import { POST as handleMcpV1 } from "@/app/api/v1/mcp/route";
 import { signDevToken } from "@/lib/auth/require-user";
 import { insertUserMessage, insertAssistantMessage } from "@/lib/db/queries/messages";
@@ -29,7 +42,13 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
   const tokenA = signDevToken({ id: userA, email: "usera@v1test.local" });
   const tokenB = signDevToken({ id: userB, email: "userb@v1test.local" });
 
-  function createAuthedRequest(url: string, method: string, token: string, body?: unknown, customHeaders?: Record<string, string>): Request {
+  function createAuthedRequest(
+    url: string,
+    method: string,
+    token: string,
+    body?: unknown,
+    customHeaders?: Record<string, string>
+  ): Request {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
@@ -45,9 +64,15 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
   beforeEach(async () => {
     await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userA, userB]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userA, userB]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userA, userB]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.users WHERE id IN ($1, $2) OR email LIKE '%@v1test.local'", [userA, userB]);
+    await query("DELETE FROM public.users WHERE id IN ($1, $2) OR email LIKE '%@v1test.local'", [
+      userA,
+      userB,
+    ]);
 
     await query(
       "INSERT INTO public.users (id, email) VALUES ($1, 'usera@v1test.local'), ($2, 'userb@v1test.local') ON CONFLICT DO NOTHING",
@@ -58,9 +83,15 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
   afterAll(async () => {
     await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userA, userB]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userA, userB]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userA, userB]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.users WHERE id IN ($1, $2) OR email LIKE '%@v1test.local'", [userA, userB]);
+    await query("DELETE FROM public.users WHERE id IN ($1, $2) OR email LIKE '%@v1test.local'", [
+      userA,
+      userB,
+    ]);
   });
 
   describe("1. Health & System Readiness", () => {
@@ -74,9 +105,23 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
 
       const data = await res.json();
       expect(data.status).toBe("healthy");
+      expect(data.ready).toBe(true);
       expect(data.version).toBe("v1");
-      expect(data.services.database.status).toBe("connected");
-      expect(data.services.database.pgvector).toBeDefined();
+      expect(data.services).toBeUndefined();
+
+      // Detailed diagnostics require authentication
+      const unauthDiagRes = await handleDiagnosticsV1(
+        new Request("http://localhost/api/v1/admin/diagnostics")
+      );
+      expect(unauthDiagRes.status).toBe(401);
+
+      const authDiagRes = await handleDiagnosticsV1(
+        createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET", tokenA)
+      );
+      expect(authDiagRes.status).toBe(200);
+      const diagData = await authDiagRes.json();
+      expect(diagData.services.database.status).toBe("connected");
+      expect(diagData.services.database.pgvector).toBeDefined();
     });
   });
 
@@ -98,12 +143,18 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
       expect(malformedRes.status).toBe(401);
 
       // 2. Expired token
-      const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+      const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
+        "base64url"
+      );
       const expiredBody = Buffer.from(
-        JSON.stringify({ id: userA, email: "usera@v1test.local", exp: Math.floor(Date.now() / 1000) - 3600 })
+        JSON.stringify({
+          id: userA,
+          email: "usera@v1test.local",
+          exp: Math.floor(Date.now() / 1000) - 3600,
+        })
       ).toString("base64url");
       const signature = crypto
-        .createHmac("sha256", process.env.DEV_AUTH_SECRET || "conversation-ai-dev-secret-key-32b-min")
+        .createHmac("sha256", process.env.AUTH_SECRET || process.env.DEV_AUTH_SECRET || "")
         .update(`${header}.${expiredBody}`)
         .digest("base64url");
       const expiredToken = `${header}.${expiredBody}.${signature}`;
@@ -117,7 +168,7 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
 
     it("should register new user and enforce unique email (409 USER_EXISTS)", async () => {
       const createSignupReq = () =>
-        new Request("http://localhost/api/v1/auth/signup", {
+        new Request("http://localhost/api/v1/auth/signup?mode=token", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -154,7 +205,7 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
         })
       );
 
-      const loginReq = new Request("http://localhost/api/v1/auth/login", {
+      const loginReq = new Request("http://localhost/api/v1/auth/login?mode=token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -175,7 +226,10 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
     });
 
     it("should handle logout and clear cookies", async () => {
-      const res = await handleLogoutV1();
+      const logoutReq = new Request("http://localhost/api/v1/auth/logout", {
+        method: "POST",
+      });
+      const res = await handleLogoutV1(logoutReq);
       expect(res.status).toBe(200);
       const data = await res.json();
       expect(data.success).toBe(true);
@@ -200,8 +254,14 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
 
     it("should prevent User B from reading User A's session (ownership check returns 404)", async () => {
       const session = await setupTestSession();
-      const req = createAuthedRequest(`http://localhost/api/v1/sessions/${session.id}`, "GET", tokenB);
-      const res = await handleSessionItemGetV1(req, { params: Promise.resolve({ sessionId: session.id }) });
+      const req = createAuthedRequest(
+        `http://localhost/api/v1/sessions/${session.id}`,
+        "GET",
+        tokenB
+      );
+      const res = await handleSessionItemGetV1(req, {
+        params: Promise.resolve({ sessionId: session.id }),
+      });
       expect(res.status).toBe(404);
       const data = await res.json();
       expect(data.error.code).toBe("SESSION_NOT_FOUND");
@@ -210,8 +270,14 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
     it("should prevent User B from reading User A's session messages (returns 404)", async () => {
       const session = await setupTestSession();
       await insertUserMessage(session.id, "Secret data", "turn-sec-1");
-      const req = createAuthedRequest(`http://localhost/api/v1/sessions/${session.id}/messages`, "GET", tokenB);
-      const res = await handleSessionMessagesV1(req, { params: Promise.resolve({ sessionId: session.id }) });
+      const req = createAuthedRequest(
+        `http://localhost/api/v1/sessions/${session.id}/messages`,
+        "GET",
+        tokenB
+      );
+      const res = await handleSessionMessagesV1(req, {
+        params: Promise.resolve({ sessionId: session.id }),
+      });
       expect(res.status).toBe(404);
       const data = await res.json();
       expect(data.error.code).toBe("SESSION_NOT_FOUND");
@@ -219,16 +285,29 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
 
     it("should allow User A to update and delete their own session", async () => {
       const session = await setupTestSession();
-      const patchReq = createAuthedRequest(`http://localhost/api/v1/sessions/${session.id}`, "PATCH", tokenA, {
-        title: "Renamed Session",
+      const patchReq = createAuthedRequest(
+        `http://localhost/api/v1/sessions/${session.id}`,
+        "PATCH",
+        tokenA,
+        {
+          title: "Renamed Session",
+        }
+      );
+      const patchRes = await handleSessionItemPatchV1(patchReq, {
+        params: Promise.resolve({ sessionId: session.id }),
       });
-      const patchRes = await handleSessionItemPatchV1(patchReq, { params: Promise.resolve({ sessionId: session.id }) });
       expect(patchRes.status).toBe(200);
       const patchData = await patchRes.json();
       expect(patchData.session.title).toBe("Renamed Session");
 
-      const delReq = createAuthedRequest(`http://localhost/api/v1/sessions/${session.id}`, "DELETE", tokenA);
-      const delRes = await handleSessionItemDeleteV1(delReq, { params: Promise.resolve({ sessionId: session.id }) });
+      const delReq = createAuthedRequest(
+        `http://localhost/api/v1/sessions/${session.id}`,
+        "DELETE",
+        tokenA
+      );
+      const delRes = await handleSessionItemDeleteV1(delReq, {
+        params: Promise.resolve({ sessionId: session.id }),
+      });
       expect(delRes.status).toBe(200);
       const delData = await delRes.json();
       expect(delData.success).toBe(true);
@@ -274,11 +353,17 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
       expect(supersedeData.memory.content).toBe("Prefers TypeScript and Go for backend");
 
       // 4. Verify original memory is now superseded
-      const oldMemRecord = await query("SELECT status FROM public.memories WHERE id = $1", [firstMemoryId]);
+      const oldMemRecord = await query("SELECT status FROM public.memories WHERE id = $1", [
+        firstMemoryId,
+      ]);
       expect(oldMemRecord.rows[0].status).toBe("superseded");
 
       // 5. Test GET /api/v1/memories
-      const listReq = createAuthedRequest("http://localhost/api/v1/memories?status=active", "GET", tokenA);
+      const listReq = createAuthedRequest(
+        "http://localhost/api/v1/memories?status=active",
+        "GET",
+        tokenA
+      );
       const listRes = await handleMemoriesGetV1(listReq);
       expect(listRes.status).toBe(200);
       const listData = await listRes.json();
@@ -286,15 +371,28 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
 
       // 6. Test PATCH /api/v1/memories/:memoryId
       const newMemoryId = supersedeData.memory.id;
-      const patchReq = createAuthedRequest(`http://localhost/api/v1/memories/${newMemoryId}`, "PATCH", tokenA, {
-        content: "Prefers TypeScript, Rust, and Go for backend",
+      const patchReq = createAuthedRequest(
+        `http://localhost/api/v1/memories/${newMemoryId}`,
+        "PATCH",
+        tokenA,
+        {
+          content: "Prefers TypeScript, Rust, and Go for backend",
+        }
+      );
+      const patchRes = await handleMemoryItemPatchV1(patchReq, {
+        params: Promise.resolve({ memoryId: newMemoryId }),
       });
-      const patchRes = await handleMemoryItemPatchV1(patchReq, { params: Promise.resolve({ memoryId: newMemoryId }) });
       expect(patchRes.status).toBe(200);
 
       // 7. Test DELETE /api/v1/memories/:memoryId
-      const delReq = createAuthedRequest(`http://localhost/api/v1/memories/${newMemoryId}`, "DELETE", tokenA);
-      const delRes = await handleMemoryItemDeleteV1(delReq, { params: Promise.resolve({ memoryId: newMemoryId }) });
+      const delReq = createAuthedRequest(
+        `http://localhost/api/v1/memories/${newMemoryId}`,
+        "DELETE",
+        tokenA
+      );
+      const delRes = await handleMemoryItemDeleteV1(delReq, {
+        params: Promise.resolve({ memoryId: newMemoryId }),
+      });
       expect(delRes.status).toBe(200);
     });
 
@@ -311,22 +409,37 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
       const { memory } = await createRes.json();
 
       // User B attempts to PATCH User A's memory -> 404 NOT_FOUND
-      const patchReq = createAuthedRequest(`http://localhost/api/v1/memories/${memory.id}`, "PATCH", tokenB, {
-        content: "Bob overwriting Alice",
+      const patchReq = createAuthedRequest(
+        `http://localhost/api/v1/memories/${memory.id}`,
+        "PATCH",
+        tokenB,
+        {
+          content: "Bob overwriting Alice",
+        }
+      );
+      const patchRes = await handleMemoryItemPatchV1(patchReq, {
+        params: Promise.resolve({ memoryId: memory.id }),
       });
-      const patchRes = await handleMemoryItemPatchV1(patchReq, { params: Promise.resolve({ memoryId: memory.id }) });
       expect(patchRes.status).toBe(404);
 
       // User B attempts to DELETE User A's memory -> 404 NOT_FOUND
-      const deleteReq = createAuthedRequest(`http://localhost/api/v1/memories/${memory.id}`, "DELETE", tokenB);
-      const deleteRes = await handleMemoryItemDeleteV1(deleteReq, { params: Promise.resolve({ memoryId: memory.id }) });
+      const deleteReq = createAuthedRequest(
+        `http://localhost/api/v1/memories/${memory.id}`,
+        "DELETE",
+        tokenB
+      );
+      const deleteRes = await handleMemoryItemDeleteV1(deleteReq, {
+        params: Promise.resolve({ memoryId: memory.id }),
+      });
       expect(deleteRes.status).toBe(404);
     });
   });
 
   describe("5. Chat Turn & Context Synthesis via v1", () => {
     it("should process chat turn idempotently and retrieve synthesized context", async () => {
-      const sessionReq = createAuthedRequest("http://localhost/api/v1/sessions", "POST", tokenA, { title: "Chat Turn Test" });
+      const sessionReq = createAuthedRequest("http://localhost/api/v1/sessions", "POST", tokenA, {
+        title: "Chat Turn Test",
+      });
       const sessionRes = await handleSessionsPostV1(sessionReq);
       const sessionData = await sessionRes.json();
       const sessionId = sessionData.session.id;
@@ -369,23 +482,39 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
 
   describe("6. Cross-Session History Search via v1", () => {
     it("should search cross-session history via both GET and POST", async () => {
-      const s1 = await handleSessionsPostV1(createAuthedRequest("http://localhost/api/v1/sessions", "POST", tokenA, { title: "Arch 1" }));
+      const s1 = await handleSessionsPostV1(
+        createAuthedRequest("http://localhost/api/v1/sessions", "POST", tokenA, { title: "Arch 1" })
+      );
       const s1Id = (await s1.json()).session.id;
       await insertUserMessage(s1Id, "We selected PostgreSQL for ACID guarantees", "arch-1");
-      await insertAssistantMessage(s1Id, "PostgreSQL provides reliable ACID compliance.", "mock", "turn-1");
+      await insertAssistantMessage(
+        s1Id,
+        "PostgreSQL provides reliable ACID compliance.",
+        "mock",
+        "turn-1"
+      );
 
       // GET search
-      const getReq = createAuthedRequest("http://localhost/api/v1/history/search?query=PostgreSQL+ACID&limit=5", "GET", tokenA);
+      const getReq = createAuthedRequest(
+        "http://localhost/api/v1/history/search?query=PostgreSQL+ACID&limit=5",
+        "GET",
+        tokenA
+      );
       const getRes = await handleHistorySearchGetV1(getReq);
       expect(getRes.status).toBe(200);
       const getData = await getRes.json();
       expect(Array.isArray(getData.excerpts)).toBe(true);
 
       // POST search
-      const postReq = createAuthedRequest("http://localhost/api/v1/history/search", "POST", tokenA, {
-        query: "PostgreSQL ACID",
-        limit: 5,
-      });
+      const postReq = createAuthedRequest(
+        "http://localhost/api/v1/history/search",
+        "POST",
+        tokenA,
+        {
+          query: "PostgreSQL ACID",
+          limit: 5,
+        }
+      );
       const postRes = await handleHistorySearchPostV1(postReq);
       expect(postRes.status).toBe(200);
       const postData = await postRes.json();
@@ -465,7 +594,11 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
           method: "tools/call",
           params: {
             name: "manage_memory",
-            arguments: { action: "create", content: "Alice Top Secret Info", key: "alice_mcp_secret" },
+            arguments: {
+              action: "create",
+              content: "Alice Top Secret Info",
+              key: "alice_mcp_secret",
+            },
           },
         })
       );
@@ -484,7 +617,11 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
       expect(bobListRes.status).toBe(200);
       const bobListData = await bobListRes.json();
       const bobMemories = JSON.parse(bobListData.result.content[0].text);
-      expect(bobMemories.memories.some((m: { content: string }) => m.content.includes("Alice Top Secret"))).toBe(false);
+      expect(
+        bobMemories.memories.some((m: { content: string }) =>
+          m.content.includes("Alice Top Secret")
+        )
+      ).toBe(false);
     });
   });
 });

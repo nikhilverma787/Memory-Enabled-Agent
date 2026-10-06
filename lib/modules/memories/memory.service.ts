@@ -52,7 +52,6 @@ export class MemoryService {
           existing[0].id,
           content,
           category,
-          null,
           key
         );
         if (superseded) {
@@ -97,7 +96,6 @@ export class MemoryService {
         memoryId,
         data.content,
         data.category,
-        null,
         data.key
       );
       if (!superseded) {
@@ -112,10 +110,7 @@ export class MemoryService {
     try {
       const updated = await updateMemoryForUser(userId, memoryId, data);
       if (!updated) {
-        throw ApiError.notFound(
-          "Memory not found or inaccessible",
-          ApiErrorCode.MEMORY_NOT_FOUND
-        );
+        throw ApiError.notFound("Memory not found or inaccessible", ApiErrorCode.MEMORY_NOT_FOUND);
       }
       return { memory: updated };
     } catch (dbErr: unknown) {
@@ -136,10 +131,7 @@ export class MemoryService {
   async deleteMemory(userId: string, memoryId: string): Promise<{ success: true }> {
     const deleted = await deleteMemoryForUser(userId, memoryId);
     if (!deleted) {
-      throw ApiError.notFound(
-        "Memory not found or inaccessible",
-        ApiErrorCode.MEMORY_NOT_FOUND
-      );
+      throw ApiError.notFound("Memory not found or inaccessible", ApiErrorCode.MEMORY_NOT_FOUND);
     }
     return { success: true };
   }

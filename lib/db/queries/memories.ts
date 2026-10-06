@@ -35,11 +35,46 @@ export interface CreateMemoryOptions {
 }
 
 const STOP_WORDS = new Set([
-  "the", "and", "for", "with", "about", "that", "this", "from", "have",
-  "what", "when", "where", "which", "who", "why", "how", "can", "you",
-  "tell", "give", "show", "help", "please", "some", "any", "all", "are",
-  "was", "were", "been", "being", "does", "did", "doing", "will", "would",
-  "should", "could", "might", "must"
+  "the",
+  "and",
+  "for",
+  "with",
+  "about",
+  "that",
+  "this",
+  "from",
+  "have",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "how",
+  "can",
+  "you",
+  "tell",
+  "give",
+  "show",
+  "help",
+  "please",
+  "some",
+  "any",
+  "all",
+  "are",
+  "was",
+  "were",
+  "been",
+  "being",
+  "does",
+  "did",
+  "doing",
+  "will",
+  "would",
+  "should",
+  "could",
+  "might",
+  "must",
 ]);
 
 export function extractSearchKeywords(text: string): string[] {
@@ -139,9 +174,40 @@ export async function createMemoryForUser(
      VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10::vector)
      RETURNING id, user_id, source_session_id, key, category, content, embedding_model, status,
                confidence, expires_at, created_at, updated_at`,
-    [userId, content, category, key, sourceSessionId, confidence, expiresAt, embeddingModelName, embeddingVector, vectorSql]
+    [
+      userId,
+      content,
+      category,
+      key,
+      sourceSessionId,
+      confidence,
+      expiresAt,
+      embeddingModelName,
+      embeddingVector,
+      vectorSql,
+    ]
   );
-  return result.rows[0];
+
+  const created = result.rows[0];
+  if (
+    created &&
+    !embeddingVector &&
+    process.env.EMBEDDING_PROVIDER &&
+    process.env.EMBEDDING_PROVIDER !== "none"
+  ) {
+    import("@/lib/jobs/queue")
+      .then(({ enqueueBackgroundJob }) =>
+        enqueueBackgroundJob(
+          userId,
+          "memory_indexing",
+          { memoryId: created.id, content: created.content },
+          0,
+          `mem-index-${created.id}`
+        )
+      )
+      .catch(() => {});
+  }
+  return created;
 }
 
 export async function updateMemoryForUser(
@@ -228,7 +294,6 @@ export async function supersedeMemoryForUser(
   memoryId: string,
   newContent: string,
   newCategory?: MemoryCategory,
-  _ignoredProjectId?: string | null,
   newKey?: string | null,
   confidence?: number,
   expiresAt?: string | null
@@ -263,7 +328,15 @@ export async function supersedeMemoryForUser(
       `INSERT INTO public.memories (user_id, content, category, key, source_session_id, status, confidence, expires_at)
        VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
        RETURNING id, user_id, source_session_id, key, category, content, embedding_model, status, confidence, expires_at, created_at, updated_at`,
-      [userId, newContent, category, key || null, existing.source_session_id || null, resolvedConfidence, resolvedExpiresAt]
+      [
+        userId,
+        newContent,
+        category,
+        key || null,
+        existing.source_session_id || null,
+        resolvedConfidence,
+        resolvedExpiresAt,
+      ]
     );
 
     return insertRes.rows[0];
@@ -276,10 +349,10 @@ export async function deleteMemoryForUser(
   options?: { hardDelete?: boolean }
 ): Promise<boolean> {
   if (options?.hardDelete) {
-    const result = await query(
-      `DELETE FROM public.memories WHERE id = $1 AND user_id = $2`,
-      [memoryId, userId]
-    );
+    const result = await query(`DELETE FROM public.memories WHERE id = $1 AND user_id = $2`, [
+      memoryId,
+      userId,
+    ]);
     return (result.rowCount ?? 0) > 0;
   }
 
@@ -302,15 +375,18 @@ export async function deleteMemoryForUser(
 export async function searchUserMemories(
   userId: string,
   searchTerm: string,
-  limit = 5
+  limit = 5,
+  maxDistance = 0.55
 ): Promise<Memory[]> {
   const keywords = extractSearchKeywords(searchTerm);
 
   // Attempt vector embedding
   let queryVector: number[] | null = null;
+  let currentModel: string | null = null;
   try {
     const embeddingService = getEmbeddingService();
     queryVector = await embeddingService.generateEmbedding(searchTerm);
+    currentModel = embeddingService.getModelName?.() || null;
   } catch {
     queryVector = null;
   }
@@ -318,17 +394,27 @@ export async function searchUserMemories(
   if (queryVector) {
     const vectorStr = `[${queryVector.join(",")}]`;
     const res = await query<Memory>(
-      `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+      `WITH candidates AS (
+         SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+                confidence, expires_at, created_at, updated_at,
+                (embedding_vec <=> $2::vector) AS dist
+         FROM public.memories
+         WHERE embedding_vec IS NOT NULL
+         ORDER BY embedding_vec <=> $2::vector
+         LIMIT ($3::int * 6)
+       )
+       SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
               confidence, expires_at, created_at, updated_at,
-              (1 - (embedding_vec <=> $2::vector)) AS rank
-       FROM public.memories
+              (1 - dist) AS rank
+       FROM candidates
        WHERE user_id = $1
          AND status = 'active'
          AND (expires_at IS NULL OR expires_at > now())
-         AND embedding_vec IS NOT NULL
+         AND ($5::text IS NULL OR embedding_model IS NULL OR embedding_model = $5)
+         AND dist <= $4
        ORDER BY rank DESC, confidence DESC, updated_at DESC
        LIMIT $3`,
-      [userId, vectorStr, limit]
+      [userId, vectorStr, limit, maxDistance, currentModel]
     );
 
     if (res.rows.length > 0) {
@@ -354,6 +440,7 @@ export async function searchUserMemories(
        AND (expires_at IS NULL OR expires_at > now())
        AND (
          to_tsvector('english', content) @@ to_tsquery('english', $2)
+         OR to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $2)
          OR EXISTS (
            SELECT 1 FROM unnest($3::text[]) AS kw
            WHERE content ILIKE '%' || kw || '%'
@@ -369,15 +456,16 @@ export async function searchUserMemories(
 export interface RetrieveMemoriesOptions {
   maxGlobal?: number;
   maxContextual?: number;
+  maxDistance?: number;
 }
 
 /**
- * Retrieves relevant memories for context assembly:
- * 1. Global memories: Stable preferences that are relevant to the user's prompt.
+ * Hybrid (vector cosine similarity + FTS) memory retrieval for context assembly:
+ * 1. Global memories: Stable preferences relevant to the user's prompt.
  * 2. Contextual memories: Topic-specific memories matching the prompt.
  *
  * Excludes superseded, deleted, and expired records.
- * Does NOT inject unrelated memories just to fill slots.
+ * Applies similarity distance threshold so unrelated memories are never injected.
  */
 export async function retrieveRelevantMemoriesForContext(
   userId: string,
@@ -386,71 +474,124 @@ export async function retrieveRelevantMemoriesForContext(
 ): Promise<Memory[]> {
   const maxGlobal = options?.maxGlobal ?? 3;
   const maxContextual = options?.maxContextual ?? 3;
+  const maxDistance = options?.maxDistance ?? 0.55;
 
   const keywords = extractSearchKeywords(userPrompt);
+  const orQuery = keywords.length > 0 ? keywords.join(" | ") : "";
 
-  if (keywords.length === 0) {
-    return [];
+  // Attempt semantic vector retrieval first
+  let queryVector: number[] | null = null;
+  let currentModel: string | null = null;
+  try {
+    const embeddingService = getEmbeddingService();
+    queryVector = await embeddingService.generateEmbedding(userPrompt);
+    currentModel = embeddingService.getModelName?.() || null;
+  } catch {
+    queryVector = null;
   }
 
-  const orQuery = keywords.join(" | ");
+  const vectorGlobal: Memory[] = [];
+  const vectorContextual: Memory[] = [];
 
-  // 1. Contextual memories: strictly match query tokens, active and unexpired
-  const contextualParams: unknown[] = [userId, orQuery, keywords, maxContextual];
-
-  const contextualResult = await query<Memory>(
-    `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-            confidence, expires_at, created_at, updated_at,
-            ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
-     FROM public.memories
-     WHERE user_id = $1
-       AND status = 'active'
-       AND (expires_at IS NULL OR expires_at > now())
-       AND category = 'contextual'
-       AND (
-         to_tsvector('english', content) @@ to_tsquery('english', $2)
-         OR EXISTS (
-           SELECT 1 FROM unnest($3::text[]) AS kw
-           WHERE content ILIKE '%' || kw || '%'
-         )
+  if (queryVector) {
+    const vectorStr = `[${queryVector.join(",")}]`;
+    const vectorRows = await query<Memory & { dist: number }>(
+      `WITH candidates AS (
+         SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+                confidence, expires_at, created_at, updated_at,
+                (embedding_vec <=> $2::vector) AS dist
+         FROM public.memories
+         WHERE embedding_vec IS NOT NULL
+         ORDER BY embedding_vec <=> $2::vector
+         LIMIT 25
        )
-     ORDER BY rank DESC, confidence DESC, updated_at DESC, id ASC
-     LIMIT $4`,
-    contextualParams
-  );
+       SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+              confidence, expires_at, created_at, updated_at, dist
+       FROM candidates
+       WHERE user_id = $1
+         AND status = 'active'
+         AND (expires_at IS NULL OR expires_at > now())
+         AND ($4::text IS NULL OR embedding_model IS NULL OR embedding_model = $4)
+         AND dist <= $3
+       ORDER BY dist ASC, confidence DESC, updated_at DESC`,
+      [userId, vectorStr, maxDistance, currentModel]
+    );
 
-  // 2. Global memories: strictly match query tokens and FTS relevance
-  const globalResult = await query<Memory>(
-    `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-            confidence, expires_at, created_at, updated_at,
-            ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
-     FROM public.memories
-     WHERE user_id = $1
-       AND status = 'active'
-       AND (expires_at IS NULL OR expires_at > now())
-       AND category = 'global'
-       AND (
-         to_tsvector('english', content) @@ to_tsquery('english', $2)
-         OR EXISTS (
-           SELECT 1 FROM unnest($3::text[]) AS kw
-           WHERE content ILIKE '%' || kw || '%'
-         )
-       )
-     ORDER BY rank DESC, confidence DESC, updated_at DESC, id ASC
-     LIMIT $4`,
-    [userId, orQuery, keywords, maxGlobal]
-  );
-
-  // Combine and deduplicate
-  const seenIds = new Set<string>();
-  const combined: Memory[] = [];
-
-  for (const mem of [...globalResult.rows, ...contextualResult.rows]) {
-    if (!seenIds.has(mem.id)) {
-      seenIds.add(mem.id);
-      combined.push(mem);
+    for (const row of vectorRows.rows) {
+      if (row.category === "global" && vectorGlobal.length < maxGlobal) {
+        vectorGlobal.push(row);
+      } else if (row.category === "contextual" && vectorContextual.length < maxContextual) {
+        vectorContextual.push(row);
+      }
     }
   }
 
-  return combined;
+  let ftsGlobal: Memory[] = [];
+  let ftsContextual: Memory[] = [];
+
+  if (keywords.length > 0) {
+    const contextualRes = await query<Memory>(
+      `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+              confidence, expires_at, created_at, updated_at,
+              ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
+       FROM public.memories
+       WHERE user_id = $1
+         AND status = 'active'
+         AND (expires_at IS NULL OR expires_at > now())
+         AND category = 'contextual'
+         AND (
+           to_tsvector('english', content) @@ to_tsquery('english', $2)
+           OR EXISTS (
+             SELECT 1 FROM unnest($3::text[]) AS kw
+             WHERE content ILIKE '%' || kw || '%'
+           )
+         )
+       ORDER BY rank DESC, confidence DESC, updated_at DESC, id ASC
+       LIMIT $4`,
+      [userId, orQuery, keywords, maxContextual]
+    );
+    ftsContextual = contextualRes.rows;
+
+    const globalRes = await query<Memory>(
+      `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+              confidence, expires_at, created_at, updated_at,
+              ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
+       FROM public.memories
+       WHERE user_id = $1
+         AND status = 'active'
+         AND (expires_at IS NULL OR expires_at > now())
+         AND category = 'global'
+         AND (
+           to_tsvector('english', content) @@ to_tsquery('english', $2)
+           OR EXISTS (
+             SELECT 1 FROM unnest($3::text[]) AS kw
+             WHERE content ILIKE '%' || kw || '%'
+           )
+         )
+       ORDER BY rank DESC, confidence DESC, updated_at DESC, id ASC
+       LIMIT $4`,
+      [userId, orQuery, keywords, maxGlobal]
+    );
+    ftsGlobal = globalRes.rows;
+  }
+
+  // Combine vector + FTS results, preserving caps per category and deduplicating
+  const seenIds = new Set<string>();
+  const combinedGlobals: Memory[] = [];
+  for (const mem of [...vectorGlobal, ...ftsGlobal]) {
+    if (!seenIds.has(mem.id) && combinedGlobals.length < maxGlobal) {
+      seenIds.add(mem.id);
+      combinedGlobals.push(mem);
+    }
+  }
+
+  const combinedContextuals: Memory[] = [];
+  for (const mem of [...vectorContextual, ...ftsContextual]) {
+    if (!seenIds.has(mem.id) && combinedContextuals.length < maxContextual) {
+      seenIds.add(mem.id);
+      combinedContextuals.push(mem);
+    }
+  }
+
+  return [...combinedGlobals, ...combinedContextuals];
 }

@@ -111,7 +111,9 @@ export class GmailService {
       if (res.status === "fulfilled") {
         messages.push(res.value);
       } else {
-        logger.warn("Failed to fetch full message details in parallel search", { error: res.reason });
+        logger.warn("Failed to fetch full message details in parallel search", {
+          error: res.reason,
+        });
       }
     }
 
@@ -377,7 +379,10 @@ export class GmailService {
    * Handles mock requests in test environments or when mock tokens are used
    */
   private handleMockRequest<T>(endpoint: string, options: RequestInit): T {
-    if (endpoint.includes("/messages/send") || (options.method === "POST" && endpoint.includes("/send"))) {
+    if (
+      endpoint.includes("/messages/send") ||
+      (options.method === "POST" && endpoint.includes("/send"))
+    ) {
       return {
         id: `mock-msg-${Date.now()}`,
         threadId: `mock-thread-${Date.now()}`,
@@ -386,7 +391,9 @@ export class GmailService {
     }
 
     if (endpoint.includes("/drafts") && (options.method === "POST" || options.method === "PUT")) {
-      const mockId = endpoint.includes("/drafts/") ? endpoint.split("/drafts/")[1] : `mock-draft-${Date.now()}`;
+      const mockId = endpoint.includes("/drafts/")
+        ? endpoint.split("/drafts/")[1]
+        : `mock-draft-${Date.now()}`;
       return {
         id: mockId,
         message: { id: `mock-draft-msg-${Date.now()}`, threadId: `mock-thread-${Date.now()}` },
@@ -416,7 +423,9 @@ export class GmailService {
             { name: "Date", value: new Date().toUTCString() },
           ],
           body: {
-            data: Buffer.from("Hi team, checking in on the project status and deliverables.").toString("base64url"),
+            data: Buffer.from(
+              "Hi team, checking in on the project status and deliverables."
+            ).toString("base64url"),
           },
         },
       } as T;

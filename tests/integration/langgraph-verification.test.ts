@@ -4,12 +4,17 @@ dotenv.config({ path: ".env.local" });
 
 import { query, closeDbPool } from "@/lib/db/client";
 import { createSessionForUser } from "@/lib/db/queries/sessions";
-import { createMemoryForUser, listMemoriesForUser, supersedeMemoryForUser } from "@/lib/db/queries/memories";
+import {
+  createMemoryForUser,
+  listMemoriesForUser,
+  supersedeMemoryForUser,
+} from "@/lib/db/queries/memories";
 import { listMessagesForSession } from "@/lib/db/queries/messages";
 import { AgentRuntime } from "@/lib/agent/runtime";
 import { buildAgentGraph } from "@/lib/agent/graph/builder";
 import { PostgresCheckpointSaver } from "@/lib/agent/graph/checkpoint";
-import { MemorySaver, Command } from "@langchain/langgraph";
+import { MemorySaver } from "@langchain/langgraph";
+import { approvalService } from "@/lib/agent/approval/approval-service";
 import { getToolRegistry } from "@/lib/agent/tools/registry";
 import { getToolExecutor } from "@/lib/agent/tools/executor";
 import { MockLLMProvider } from "@/lib/llm/providers/mock";
@@ -28,17 +33,38 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
 
   beforeAll(async () => {
     // Clean up test data
-    await query("DELETE FROM public.agent_checkpoint_writes WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.agent_checkpoints WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.agent_checkpoint_writes WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.agent_checkpoints WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userIdAlice, userIdBob]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userIdAlice, userIdBob]);
 
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'lg_alice@example.com'), ($2, 'lg_bob@example.com')", [userIdAlice, userIdBob]);
+    await query(
+      "INSERT INTO public.users (id, email) VALUES ($1, 'lg_alice@example.com'), ($2, 'lg_bob@example.com')",
+      [userIdAlice, userIdBob]
+    );
 
     const sessA = await createSessionForUser(userIdAlice, "Alice LangGraph Session");
     sessionAlice = sessA.id;
@@ -47,13 +73,31 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
   });
 
   afterAll(async () => {
-    await query("DELETE FROM public.agent_checkpoint_writes WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.agent_checkpoints WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.agent_checkpoint_writes WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.agent_checkpoints WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.tool_executions WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query("DELETE FROM public.background_jobs WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
     await query("DELETE FROM public.memories WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userIdAlice, userIdBob]);
+    await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [
+      userIdAlice,
+      userIdBob,
+    ]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userIdAlice, userIdBob]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userIdAlice, userIdBob]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userIdAlice, userIdBob]);
     await closeDbPool();
@@ -70,7 +114,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
     };
   }
 
-  function createTestRuntime(customHandler?: Parameters<MockLLMProvider["setOptions"]>[0]["customHandler"]) {
+  function createTestRuntime(
+    customHandler?: Parameters<MockLLMProvider["setOptions"]>[0]["customHandler"]
+  ) {
     const mockProvider = new MockLLMProvider({ customHandler });
     const registry = new ProviderRegistry();
     registry.register(mockProvider);
@@ -141,7 +187,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
             'Thought: Searching past session discussions.\nAction: search_conversation_history\nAction Input: {"query":"database choice"}'
           );
         }
-        return mockResult("Final Answer: In our previous session, you decided to use PostgreSQL with pgvector.");
+        return mockResult(
+          "Final Answer: In our previous session, you decided to use PostgreSQL with pgvector."
+        );
       });
 
       const result = await runtime.run({
@@ -168,7 +216,10 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
             {
               id: "call-2",
               type: "function",
-              function: { name: "retrieve_memories", arguments: JSON.stringify({ query: "settings" }) },
+              function: {
+                name: "retrieve_memories",
+                arguments: JSON.stringify({ query: "settings" }),
+              },
             },
           ]);
         }
@@ -180,7 +231,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
         sessionId: sessionAlice,
         clientTurnId: "req-4",
         message: "Calculate 50+50 and check my memory settings",
-        contextMessages: [{ role: "user", content: "Calculate 50+50 and check my memory settings" }],
+        contextMessages: [
+          { role: "user", content: "Calculate 50+50 and check my memory settings" },
+        ],
       });
 
       expect(result.toolsUsed).toContain("calculate");
@@ -207,7 +260,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
         sessionId: sessionAlice,
         clientTurnId: "req-5",
         message: "Multiply 10 by 5, then add 25 to that result",
-        contextMessages: [{ role: "user", content: "Multiply 10 by 5, then add 25 to that result" }],
+        contextMessages: [
+          { role: "user", content: "Multiply 10 by 5, then add 25 to that result" },
+        ],
       });
 
       expect(result.steps).toHaveLength(2);
@@ -219,7 +274,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
     it("Requirement 6: Agent changes its approach after a failed tool", async () => {
       const runtime = createTestRuntime((_input, attempt) => {
         if (attempt === 1) {
-          return mockResult('Action: calculate\nAction Input: {"expression":"invalid_syntax ** ??"}');
+          return mockResult(
+            'Action: calculate\nAction Input: {"expression":"invalid_syntax ** ??"}'
+          );
         }
         return mockResult(
           "Final Answer: The expression caused a syntax error, so I fell back to an alternate explanation."
@@ -241,7 +298,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
 
     it("Requirement 7: Agent requests clarification when necessary", async () => {
       const runtime = createTestRuntime(() =>
-        mockResult("Clarification: Which deployment environment should I target (staging or production)?")
+        mockResult(
+          "Clarification: Which deployment environment should I target (staging or production)?"
+        )
       );
 
       const result = await runtime.run({
@@ -347,7 +406,10 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
       });
 
       const { retrieveRelevantMemoriesForContext } = await import("@/lib/db/queries/memories");
-      const results = await retrieveRelevantMemoriesForContext(userIdAlice, "What is the weather in Tokyo?");
+      const results = await retrieveRelevantMemoriesForContext(
+        userIdAlice,
+        "What is the weather in Tokyo?"
+      );
 
       const containsSecret = results.some((m) => m.key === "token_secret_xyz");
       expect(containsSecret).toBe(false);
@@ -421,7 +483,6 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
         original.id,
         "Database port is 6543 (updated for secure proxy)",
         "contextual",
-        null,
         "db_port_setting"
       );
 
@@ -472,12 +533,15 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
       const graph = buildAgentGraph({ router, checkpointer });
 
       // Direct response decision
-      const res = await graph.invoke({
-        userId: userIdAlice,
-        sessionId: sessionAlice,
-        objective: "Direct hello",
-        messages: [{ role: "user", content: "Direct hello" }],
-      }, { configurable: { thread_id: "test-route-1", userId: userIdAlice } });
+      const res = await graph.invoke(
+        {
+          userId: userIdAlice,
+          sessionId: sessionAlice,
+          objective: "Direct hello",
+          messages: [{ role: "user", content: "Direct hello" }],
+        },
+        { configurable: { thread_id: "test-route-1", userId: userIdAlice } }
+      );
 
       expect(res.status).toBe("completed");
       expect(res.finalResponse).toBeTruthy();
@@ -499,12 +563,15 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
       const checkpointer = new MemorySaver();
       const graph = buildAgentGraph({ router, checkpointer });
 
-      const res = await graph.invoke({
-        userId: userIdAlice,
-        sessionId: sessionAlice,
-        objective: "Calculate 3 + 3",
-        messages: [{ role: "user", content: "Calculate 3 + 3" }],
-      }, { configurable: { thread_id: "test-cond-1", userId: userIdAlice } });
+      const res = await graph.invoke(
+        {
+          userId: userIdAlice,
+          sessionId: sessionAlice,
+          objective: "Calculate 3 + 3",
+          messages: [{ role: "user", content: "Calculate 3 + 3" }],
+        },
+        { configurable: { thread_id: "test-cond-1", userId: userIdAlice } }
+      );
 
       expect(res.toolsUsed).toContain("calculate");
       expect(res.steps).toHaveLength(1);
@@ -533,12 +600,15 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
       const checkpointer = new MemorySaver();
       const graph = buildAgentGraph({ router, checkpointer });
 
-      await graph.invoke({
-        userId: userIdAlice,
-        sessionId: sessionAlice,
-        objective: "Calculate 7 * 7",
-        messages: [{ role: "user", content: "Calculate 7 * 7" }],
-      }, { configurable: { thread_id: "test-obs-1", userId: userIdAlice } });
+      await graph.invoke(
+        {
+          userId: userIdAlice,
+          sessionId: sessionAlice,
+          objective: "Calculate 7 * 7",
+          messages: [{ role: "user", content: "Calculate 7 * 7" }],
+        },
+        { configurable: { thread_id: "test-obs-1", userId: userIdAlice } }
+      );
 
       expect(sawObservationInDecision).toBe(true);
     });
@@ -572,63 +642,48 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
       expect(row.rows[0].checkpoint_id).toBe("cp-test-001");
     });
 
-    it("Requirement 23: Interrupted executions can resume using Command", async () => {
-      const mockProvider = new MockLLMProvider({
-        customHandler: () =>
-          mockResult('Thought: Deleting memory requires approval.\nAction: delete_memory\nAction Input: {"key":"obsolete"}'),
-      });
-      const registry = new ProviderRegistry();
-      registry.register(mockProvider);
-      const router = new LLMRouter(registry, { primaryProvider: "mock-provider" });
+    it("Requirement 23: Sensitive tools require approval via pending_actions and execute only on confirmation", async () => {
+      const registry = getToolRegistry();
+      registry.registerGmailTools();
+      const executor = getToolExecutor();
 
-      const checkpointer = new MemorySaver();
-      const graph = buildAgentGraph({ router, checkpointer });
+      // Calling destructive tool without approvedActionId creates a pending action and rejects direct execution
+      const blockedRes = await executor.executeTool(
+        "gmail_trash_email",
+        { messageId: "msg-approval-test-1" },
+        { userId: userIdAlice, sessionId: sessionAlice }
+      );
 
-      const threadId = "interrupt-resume-test";
-      const config = { configurable: { thread_id: threadId, userId: userIdAlice } };
+      expect(blockedRes.status).toBe("rejected");
+      expect(blockedRes.error).toContain("APPROVAL_REQUIRED:");
+      const actionId = (blockedRes.result as { actionId: string; contentHash: string }).actionId;
+      const contentHash = (blockedRes.result as { actionId: string; contentHash: string })
+        .contentHash;
+      expect(actionId).toBeDefined();
 
-      // 1. Initial invoke triggers approval interruption
-      const res1 = (await graph.invoke({
-        userId: userIdAlice,
-        sessionId: sessionAlice,
-        objective: "Delete sensitive memory",
-        messages: [{ role: "user", content: "Delete sensitive memory" }],
-      }, config)) as Record<string, unknown> & { __interrupt__?: Array<{ value?: Record<string, unknown> }> };
-
-      expect(res1.__interrupt__).toBeDefined();
-      expect(res1.__interrupt__?.[0]?.value).toHaveProperty("question");
-
-      // 2. Resume with user approval = true
-      const res2 = (await graph.invoke(new Command({ resume: true }), config)) as Record<string, unknown> & { userApproval?: boolean };
-      expect(res2.userApproval).toBe(true);
+      const pending = await approvalService.getAction(userIdAlice, actionId);
+      expect(pending?.status).toBe("waiting_for_approval");
+      expect(pending?.content_hash).toBe(contentHash);
     });
 
-    it("Requirement 24: User approval interruption handles denial gracefully", async () => {
-      const mockProvider = new MockLLMProvider({
-        customHandler: () =>
-          mockResult('Thought: Deleting memory requires approval.\nAction: delete_memory\nAction Input: {"key":"obsolete"}'),
-      });
-      const registry = new ProviderRegistry();
-      registry.register(mockProvider);
-      const router = new LLMRouter(registry, { primaryProvider: "mock-provider" });
-
-      const checkpointer = new MemorySaver();
-      const graph = buildAgentGraph({ router, checkpointer });
-
-      const threadId = "approval-denial-test";
-      const config = { configurable: { thread_id: threadId, userId: userIdAlice } };
-
-      await graph.invoke({
+    it("Requirement 24: User denial cleanly cancels pending_actions without executing", async () => {
+      const action = await approvalService.createPendingAction({
         userId: userIdAlice,
         sessionId: sessionAlice,
-        objective: "Delete sensitive memory",
-        messages: [{ role: "user", content: "Delete sensitive memory" }],
-      }, config);
+        actionType: "gmail_trash_email",
+        payload: {
+          to: "",
+          subject: "gmail_trash_email",
+          body: '{"messageId":"msg-deny-1"}',
+          messageId: "msg-deny-1",
+        },
+      });
 
-      // Deny approval
-      const resDenied = (await graph.invoke(new Command({ resume: { approved: false } }), config)) as Record<string, unknown> & { userApproval?: boolean; finalResponse?: string };
-      expect(resDenied.userApproval).toBe(false);
-      expect(resDenied.finalResponse).toContain("cancelled");
+      const rejected = await approvalService.rejectAction(userIdAlice, action.id, "User denied");
+      expect(rejected).toBe(true);
+
+      const updated = await approvalService.getAction(userIdAlice, action.id);
+      expect(updated?.status).toBe("cancelled");
     });
 
     it("Requirement 25: Checkpoint state cannot be accessed by another user (Multi-Tenant Isolation)", async () => {
@@ -704,7 +759,9 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
       });
 
       expect(mcpResponse).toHaveProperty("result");
-      expect((mcpResponse as { result: { content: Array<{ text: string }> } }).result.content[0].text).toContain("64");
+      expect(
+        (mcpResponse as { result: { content: Array<{ text: string }> } }).result.content[0].text
+      ).toContain("64");
     });
 
     it("Requirement 29: Existing conversation history works properly", async () => {

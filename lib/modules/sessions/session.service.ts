@@ -47,10 +47,7 @@ export class SessionService {
     };
   }
 
-  async createSession(
-    userId: string,
-    title = "New chat"
-  ): Promise<{ session: Session }> {
+  async createSession(userId: string, title = "New chat"): Promise<{ session: Session }> {
     const session = await createSessionForUser(userId, title);
     return { session };
   }
@@ -69,7 +66,9 @@ export class SessionService {
     const turn = await chatService.processChatTurn({
       userId,
       sessionId: session.id,
-      clientTurnId: initialMessage.clientTurnId || `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      clientTurnId:
+        initialMessage.clientTurnId ||
+        `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       message: initialMessage.message.trim(),
     });
 

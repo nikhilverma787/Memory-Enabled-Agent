@@ -1,4 +1,5 @@
 import { getEnv } from "@/lib/env";
+import { logger } from "@/lib/observability/logger";
 
 export interface EmbeddingService {
   generateEmbedding(text: string): Promise<number[] | null>;
@@ -23,7 +24,12 @@ export class OpenAIEmbeddingProvider implements EmbeddingService {
   constructor(apiKey?: string, baseUrl?: string, model?: string, dimensions?: number) {
     const env = getEnv();
     this.apiKey = apiKey || env.EMBEDDING_API_KEY || env.LLM_API_KEY || "";
-    this.baseUrl = (baseUrl || env.EMBEDDING_BASE_URL || env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "");
+    this.baseUrl = (
+      baseUrl ||
+      env.EMBEDDING_BASE_URL ||
+      env.LLM_BASE_URL ||
+      "https://api.openai.com/v1"
+    ).replace(/\/+$/, "");
     this.model = model || env.EMBEDDING_MODEL;
     this.dimensions = dimensions || env.EMBEDDING_DIMENSIONS || 1536;
   }
@@ -40,7 +46,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingService {
     const trimmed = text.trim();
     if (!trimmed) return null;
     if (!this.apiKey) {
-      console.warn("OpenAIEmbeddingProvider: No API key configured. Skipping vector generation.");
+      logger.warn("OpenAIEmbeddingProvider: No API key configured. Skipping vector generation.");
       return null;
     }
 
@@ -64,7 +70,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingService {
 
       if (!res.ok) {
         const errorText = await res.text();
-        console.warn(`OpenAI embedding failed with HTTP ${res.status}: ${errorText}`);
+        logger.warn("OpenAI embedding failed", { status: res.status, errorText });
         return null;
       }
 
@@ -80,7 +86,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingService {
       }
       return null;
     } catch (err) {
-      console.warn("Failed to generate OpenAI vector embedding:", err);
+      logger.warn("Failed to generate OpenAI vector embedding", { error: String(err) });
       return null;
     }
   }
@@ -191,14 +197,52 @@ export class MockEmbeddingProvider implements EmbeddingService {
 }
 
 export class NoneEmbeddingProvider implements EmbeddingService {
+  private dimensions: number;
+  constructor(dimensions = 1536) {
+    this.dimensions = dimensions;
+  }
   getDimensions(): number {
-    return 1536;
+    return this.dimensions;
   }
   getModelName(): string {
     return "none";
   }
   async generateEmbedding(): Promise<number[] | null> {
     return null;
+  }
+}
+
+export async function verifyEmbeddingDimensionsMatchSchema(): Promise<{
+  matches: boolean;
+  configuredDimensions: number;
+  schemaDimensions: number | null;
+}> {
+  const env = getEnv();
+  const configuredDimensions = env.EMBEDDING_DIMENSIONS;
+  try {
+    const { query } = await import("@/lib/db/client");
+    const res = await query<{ atttypmod: number }>(
+      `SELECT a.atttypmod
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relname = 'conversation_turns'
+         AND a.attname = 'embedding_vec'
+         AND a.atttypmod > 0
+       LIMIT 1`
+    );
+    const schemaDimensions = res.rows[0]?.atttypmod ?? null;
+    const matches = schemaDimensions === null || schemaDimensions === configuredDimensions;
+    if (!matches) {
+      logger.warn("EMBEDDING_DIMENSIONS does not match DB vector(N) column dimension", {
+        configuredDimensions,
+        schemaDimensions,
+      });
+    }
+    return { matches, configuredDimensions, schemaDimensions };
+  } catch {
+    return { matches: true, configuredDimensions, schemaDimensions: null };
   }
 }
 
@@ -213,18 +257,21 @@ export function validateEmbeddingConfiguration(options?: {
 
   if (isProduction) {
     if (provider === "mock") {
-      const warning = "CRITICAL CONFIGURATION WARNING: 'mock' embedding provider is active in production environment. Real semantic vector search is disabled.";
-      console.warn(warning);
+      const warning =
+        "CRITICAL CONFIGURATION WARNING: 'mock' embedding provider is active in production environment. Real semantic vector search is disabled.";
+      logger.warn(warning);
       return { valid: false, provider, warning };
     }
     if (provider === "none") {
-      const warning = "CRITICAL CONFIGURATION WARNING: 'none' embedding provider is active in production environment. Vector search will fallback exclusively to keyword matching.";
-      console.warn(warning);
+      const warning =
+        "CRITICAL CONFIGURATION WARNING: 'none' embedding provider is active in production environment. Vector search will fallback exclusively to keyword matching.";
+      logger.warn(warning);
       return { valid: false, provider, warning };
     }
     if (provider === "openai" && !apiKey) {
-      const warning = "CONFIGURATION ERROR: 'openai' embedding provider selected in production but no API key configured. Vector search will be unavailable.";
-      console.error(warning);
+      const warning =
+        "CONFIGURATION ERROR: 'openai' embedding provider selected in production but no API key configured. Vector search will be unavailable.";
+      logger.error(warning);
       return { valid: false, provider, warning };
     }
   }
@@ -243,7 +290,7 @@ export function getEmbeddingService(): EmbeddingService {
     } else if (env.EMBEDDING_PROVIDER === "mock") {
       activeEmbeddingService = new MockEmbeddingProvider(env.EMBEDDING_DIMENSIONS);
     } else {
-      activeEmbeddingService = new NoneEmbeddingProvider();
+      activeEmbeddingService = new NoneEmbeddingProvider(env.EMBEDDING_DIMENSIONS);
     }
   }
   return activeEmbeddingService;

@@ -4,9 +4,7 @@ import { createUnderstandObjectiveNode } from "./nodes/understand";
 import { createDecisionNode } from "./nodes/decision";
 import { createToolInvocationNode } from "./nodes/tools";
 import { clarificationNode } from "./nodes/clarification";
-import { approvalNode } from "./nodes/approval";
 import { createCompleteTaskNode } from "./nodes/complete";
-import { memoryExtractionNode } from "./nodes/memory";
 import { ToolRegistry } from "@/lib/agent/tools/registry";
 import { ToolExecutor } from "@/lib/agent/tools/executor";
 import { LLMRouter } from "@/lib/llm/router";
@@ -36,20 +34,6 @@ export function buildAgentGraph(options: BuildGraphOptions = {}) {
     }
 
     if (decision?.type === "tool_call" && decision.toolCalls && decision.toolCalls.length > 0) {
-      // Check if any tool requires sensitive approval
-      const sensitiveTools = [
-        "delete_memory",
-        "system_execute",
-        "gmail_send_email",
-        "gmail_trash_email",
-        "gmail_delete_label",
-      ];
-      const needsApproval = decision.toolCalls.some((tc) => sensitiveTools.includes(tc.name));
-
-      if (needsApproval && state.userApproval !== true) {
-        return "approval";
-      }
-
       return "invoke_tools";
     }
 
@@ -69,21 +53,12 @@ export function buildAgentGraph(options: BuildGraphOptions = {}) {
     return "agent_decision";
   }
 
-  function routeAfterApproval(state: AgentStateType): string {
-    if (state.userApproval === true) {
-      return "invoke_tools";
-    }
-    return "complete_task";
-  }
-
   const workflow = new StateGraph(AgentStateAnnotation)
     .addNode("understand_objective", understandNode)
     .addNode("agent_decision", decisionNode)
     .addNode("invoke_tools", toolNode)
     .addNode("clarification", clarificationNode)
-    .addNode("approval", approvalNode)
     .addNode("complete_task", completeNode)
-    .addNode("memory_extraction", memoryExtractionNode)
 
     // Edges
     .addEdge(START, "understand_objective")
@@ -91,20 +66,11 @@ export function buildAgentGraph(options: BuildGraphOptions = {}) {
     .addConditionalEdges("agent_decision", routeAfterDecision, [
       "invoke_tools",
       "clarification",
-      "approval",
       "complete_task",
     ])
-    .addConditionalEdges("invoke_tools", routeAfterTools, [
-      "agent_decision",
-      "complete_task",
-    ])
-    .addConditionalEdges("approval", routeAfterApproval, [
-      "invoke_tools",
-      "complete_task",
-    ])
+    .addConditionalEdges("invoke_tools", routeAfterTools, ["agent_decision", "complete_task"])
     .addEdge("clarification", "complete_task")
-    .addEdge("complete_task", "memory_extraction")
-    .addEdge("memory_extraction", END);
+    .addEdge("complete_task", END);
 
   return workflow.compile({
     checkpointer: options.checkpointer,

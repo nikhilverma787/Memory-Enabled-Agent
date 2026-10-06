@@ -36,7 +36,9 @@ export function ResetPasswordPageView() {
             <Sparkles className="w-6 h-6" />
           </div>
           <h1 className="text-2xl font-semibold text-white">Reset password</h1>
-          <p className="text-xs text-zinc-400">Enter your email to receive password reset instructions</p>
+          <p className="text-xs text-zinc-400">
+            Enter your email to receive password reset instructions
+          </p>
         </div>
 
         {error && (
@@ -53,7 +55,10 @@ export function ResetPasswordPageView() {
             <p className="text-xs text-zinc-300">
               If an account with that email exists, reset instructions have been sent.
             </p>
-            <Link href="/login" className="block text-xs text-white hover:underline font-medium pt-2">
+            <Link
+              href="/login"
+              className="block text-xs text-white hover:underline font-medium pt-2"
+            >
               Return to sign in
             </Link>
           </div>

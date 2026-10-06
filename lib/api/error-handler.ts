@@ -6,6 +6,7 @@ import { ApiErrorCode } from "./error-codes";
 import { apiError } from "./responses";
 import { AuthenticationError, AuthorizationError } from "@/lib/auth/types";
 import { ProviderError } from "@/lib/llm/errors";
+import { logger } from "@/lib/observability/logger";
 
 export interface RouteContext<P = Record<string, string>> {
   params: Promise<P>;
@@ -14,7 +15,18 @@ export interface RouteContext<P = Record<string, string>> {
 export function handleApiError(err: unknown, requestId: string): NextResponse {
   // 1. ApiError instances
   if (err instanceof ApiError) {
-    return apiError(err.code, err.message, err.statusCode, err.details, requestId);
+    const extraHeaders: Record<string, string> = {};
+    if (
+      err.statusCode === 429 &&
+      err.details &&
+      typeof err.details === "object" &&
+      "retryAfterSeconds" in err.details
+    ) {
+      extraHeaders["Retry-After"] = String(
+        (err.details as { retryAfterSeconds: number }).retryAfterSeconds
+      );
+    }
+    return apiError(err.code, err.message, err.statusCode, err.details, requestId, extraHeaders);
   }
 
   // 2. Zod validation errors
@@ -37,7 +49,8 @@ export function handleApiError(err: unknown, requestId: string): NextResponse {
   if (err instanceof AuthorizationError) {
     const isSessionNotFound =
       err.message.toLowerCase().includes("session not found") ||
-      err.message.toLowerCase().includes("session") && err.message.toLowerCase().includes("inaccessible");
+      (err.message.toLowerCase().includes("session") &&
+        err.message.toLowerCase().includes("inaccessible"));
 
     if (isSessionNotFound) {
       return apiError(
@@ -48,7 +61,13 @@ export function handleApiError(err: unknown, requestId: string): NextResponse {
         requestId
       );
     }
-    return apiError(ApiErrorCode.FORBIDDEN, err.message || "Access forbidden", 403, undefined, requestId);
+    return apiError(
+      ApiErrorCode.FORBIDDEN,
+      err.message || "Access forbidden",
+      403,
+      undefined,
+      requestId
+    );
   }
 
   // 5. LLM / Embedding Provider errors
@@ -85,12 +104,18 @@ export function handleApiError(err: unknown, requestId: string): NextResponse {
           requestId
         );
       }
-      return apiError(ApiErrorCode.CONFLICT, pgErr.detail || "Resource conflict", 409, undefined, requestId);
+      return apiError(
+        ApiErrorCode.CONFLICT,
+        pgErr.detail || "Resource conflict",
+        409,
+        undefined,
+        requestId
+      );
     }
   }
 
   // 7. Generic / Unexpected Internal Error
-  console.error(`[API Error] Request ${requestId}:`, err);
+  logger.error("Unhandled API error", err, { requestId });
   return apiError(
     ApiErrorCode.INTERNAL_ERROR,
     "An unexpected error occurred",
@@ -104,9 +129,7 @@ export function handleApiError(err: unknown, requestId: string): NextResponse {
  * Higher-order wrapper for route handlers that ensures uniform error handling,
  * request tracing via X-Request-ID, and safe execution.
  */
-export function withApiHandler(
-  handler: (req: Request) => Promise<NextResponse>
-): {
+export function withApiHandler(handler: (req: Request) => Promise<NextResponse>): {
   (req: Request): Promise<NextResponse>;
   (): Promise<NextResponse>;
 };

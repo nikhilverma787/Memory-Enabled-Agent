@@ -33,11 +33,16 @@ describe("Repeatable Autonomous Agent Evaluation Benchmark Suite", () => {
   beforeAll(async () => {
     await query("DELETE FROM public.tool_executions WHERE user_id = $1", [evalUserId]);
     await query("DELETE FROM public.memories WHERE user_id = $1", [evalUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)", [evalUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)",
+      [evalUserId]
+    );
     await query("DELETE FROM public.sessions WHERE user_id = $1", [evalUserId]);
     await query("DELETE FROM public.users WHERE id = $1", [evalUserId]);
 
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'eval_runner@example.com')", [evalUserId]);
+    await query("INSERT INTO public.users (id, email) VALUES ($1, 'eval_runner@example.com')", [
+      evalUserId,
+    ]);
     const sess = await createSessionForUser(evalUserId, "Agent Evaluation Session");
     evalSessionId = sess.id;
 
@@ -50,7 +55,10 @@ describe("Repeatable Autonomous Agent Evaluation Benchmark Suite", () => {
   afterAll(async () => {
     await query("DELETE FROM public.tool_executions WHERE user_id = $1", [evalUserId]);
     await query("DELETE FROM public.memories WHERE user_id = $1", [evalUserId]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)", [evalUserId]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id = $1)",
+      [evalUserId]
+    );
     await query("DELETE FROM public.sessions WHERE user_id = $1", [evalUserId]);
     await query("DELETE FROM public.users WHERE id IN ($1)", [evalUserId]);
     await closeDbPool();
@@ -244,7 +252,8 @@ describe("Repeatable Autonomous Agent Evaluation Benchmark Suite", () => {
 
       // Metric 3: Objective Completion
       if (
-        (scenario.expectedDecision === "clarification" && result.finishReason === "clarification") ||
+        (scenario.expectedDecision === "clarification" &&
+          result.finishReason === "clarification") ||
         (scenario.expectedDecision !== "clarification" && result.finishReason === "stop")
       ) {
         completedObjectives++;
@@ -259,9 +268,15 @@ describe("Repeatable Autonomous Agent Evaluation Benchmark Suite", () => {
     const completionRate = (completedObjectives / benchmarkScenarios.length) * 100;
 
     console.log("=== Autonomous Agent Benchmark Results ===");
-    console.log(`Tool Selection Accuracy: ${toolSelectionAccuracy.toFixed(1)}% (${correctToolSelections}/${toolSelectionScenarios})`);
-    console.log(`Unnecessary Tool Avoidance: ${toolAvoidanceAccuracy.toFixed(1)}% (${avoidedUnnecessaryTools}/${toolAvoidanceScenarios})`);
-    console.log(`Task / Clarification Completion Rate: ${completionRate.toFixed(1)}% (${completedObjectives}/${benchmarkScenarios.length})`);
+    console.log(
+      `Tool Selection Accuracy: ${toolSelectionAccuracy.toFixed(1)}% (${correctToolSelections}/${toolSelectionScenarios})`
+    );
+    console.log(
+      `Unnecessary Tool Avoidance: ${toolAvoidanceAccuracy.toFixed(1)}% (${avoidedUnnecessaryTools}/${toolAvoidanceScenarios})`
+    );
+    console.log(
+      `Task / Clarification Completion Rate: ${completionRate.toFixed(1)}% (${completedObjectives}/${benchmarkScenarios.length})`
+    );
     console.log(`Total Scenarios: ${benchmarkScenarios.length}`);
     console.log(`Average Latency: ${(totalLatency / benchmarkScenarios.length).toFixed(1)}ms`);
     console.log(`Average Tokens: ${(totalTokens / benchmarkScenarios.length).toFixed(1)} tokens`);

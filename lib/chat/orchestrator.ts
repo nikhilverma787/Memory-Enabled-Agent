@@ -1,16 +1,12 @@
 import { assertSessionOwnership } from "@/lib/auth/permissions";
-import {
-  insertUserMessage,
-  insertAssistantMessage,
-  getMessageByTurnId,
-  getAssistantMessageForTurn,
-} from "@/lib/db/queries/messages";
+import { initializeChatTurnMessages, updateAssistantMessage } from "@/lib/db/queries/messages";
 import { indexConversationTurn } from "@/lib/db/queries/conversation-turns";
 import { getSessionForUser, updateSessionForUser, touchSession } from "@/lib/db/queries/sessions";
 import { buildConversationContext, ContextDiagnostics } from "./context-builder";
-import { getAgentRuntime } from "@/lib/agent/runtime";
+import { getAgentRuntime, AgentStreamEvent } from "@/lib/agent/runtime";
 import { AgentStep } from "@/lib/agent/types";
 import { TokenUsage } from "@/lib/llm/types";
+import { ProviderError } from "@/lib/llm/errors";
 import { enqueueBackgroundJob } from "@/lib/jobs/queue";
 import { triggerAsyncWorker } from "@/lib/jobs/worker";
 import { getEnv } from "@/lib/env";
@@ -20,6 +16,7 @@ export interface ExecuteChatTurnInput {
   sessionId: string;
   clientTurnId: string;
   message: string;
+  onEvent?: (event: AgentStreamEvent) => void;
 }
 
 export interface ChatTurnOutput {
@@ -48,36 +45,26 @@ export interface ChatTurnOutput {
 }
 
 export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<ChatTurnOutput> {
-  const { userId, sessionId, clientTurnId, message } = input;
+  const { userId, sessionId, clientTurnId, message, onEvent } = input;
+  const env = getEnv();
+  const defaultProvider = env.LLM_PROVIDER || "mock";
+  const defaultModel = env.LLM_MODEL || "gpt-4o-mini";
 
   // 1. Verify session ownership
   await assertSessionOwnership(userId, sessionId);
 
-  // 2. Check turn idempotency with concurrency race handling
-  let userMessageRecord = await getMessageByTurnId(sessionId, clientTurnId);
-  if (!userMessageRecord) {
-    try {
-      userMessageRecord = await insertUserMessage(sessionId, message, clientTurnId);
-    } catch (err: unknown) {
-      if (
-        err instanceof Error &&
-        "code" in err &&
-        (err as { code: string }).code === "23505"
-      ) {
-        userMessageRecord = await getMessageByTurnId(sessionId, clientTurnId);
-      } else {
-        throw err;
-      }
-    }
-  }
+  // 2. Atomically initialize or resolve user + assistant turn messages (idempotent on clientTurnId)
+  const { userMessage: userMessageRecord, assistantMessage: existingAssistantMsg } =
+    await initializeChatTurnMessages(
+      sessionId,
+      message,
+      clientTurnId,
+      defaultProvider,
+      defaultModel
+    );
 
-  if (!userMessageRecord) {
-    throw new Error("Failed to initialize or resolve conversation turn");
-  }
-
-  // 3. Exact assistant-response association: check if this turn already has a completed assistant response
-  const existingAssistantMsg = await getAssistantMessageForTurn(sessionId, userMessageRecord.id);
-  if (existingAssistantMsg && existingAssistantMsg.status === "completed") {
+  // 3. Return cached reply only if this turn already completed
+  if (existingAssistantMsg.status === "completed") {
     const existingMetadata = existingAssistantMsg.api_metadata as Record<string, unknown> | null;
     return {
       sessionId,
@@ -111,31 +98,65 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     };
   }
 
-  // 4. Build conversation context
+  // If retrying a previously failed assistant turn, reset to pending
+  if (existingAssistantMsg.status === "failed") {
+    await updateAssistantMessage(existingAssistantMsg.id, {
+      status: "pending",
+      content: "",
+    });
+  }
+
+  // 4. Build conversation context and run agent inside failure-safe boundary
   const currentSession = await getSessionForUser(userId, sessionId);
 
-  const contextMessages = await buildConversationContext({
-    userId,
-    sessionId,
-    currentMessage: message,
-    excludeMessageId: userMessageRecord.id,
-  });
+  let contextMessages;
+  let agentResult;
+  try {
+    contextMessages = await buildConversationContext({
+      userId,
+      sessionId,
+      currentMessage: message,
+      excludeMessageId: userMessageRecord.id,
+    });
 
-  // 5. Run Controlled Agentic Execution Lifecycle
-  const agentRuntime = getAgentRuntime();
-  const agentResult = await agentRuntime.run({
-    userId,
-    sessionId,
-    clientTurnId,
-    message,
-    contextMessages,
-  });
+    const agentRuntime = getAgentRuntime();
+    agentResult = await agentRuntime.run({
+      userId,
+      sessionId,
+      clientTurnId,
+      message,
+      contextMessages,
+      onEvent,
+    });
 
-  const env = getEnv();
-  const provider = env.LLM_PROVIDER || "openai";
-  const model = env.LLM_MODEL || "gemini-3.5-flash-lite";
+    if (agentResult.finishReason === "error") {
+      throw new ProviderError(
+        agentResult.content || "Agent execution failed",
+        "UNAVAILABLE",
+        agentResult.provider || defaultProvider,
+        false
+      );
+    }
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : "Failed to generate assistant response";
+    await updateAssistantMessage(existingAssistantMsg.id, {
+      status: "failed",
+      content: errMsg,
+      provider: defaultProvider,
+      model: defaultModel,
+      apiMetadata: {
+        error: errMsg,
+        finishReason: "error",
+      },
+    });
+    // Never index or extract memories for failed turns; rethrow so route returns 400/502
+    throw err;
+  }
 
-  // 6. Persist assistant response linked explicitly to the parent user turn
+  const provider = agentResult.provider || defaultProvider;
+  const model = agentResult.model || defaultModel;
+
+  // 5. Persist completed assistant response onto the pending turn row
   const apiMetadata = {
     inputTokens: agentResult.usage.inputTokens,
     outputTokens: agentResult.usage.outputTokens,
@@ -147,18 +168,16 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     iterations: agentResult.steps.length,
   };
 
-  const assistantMessageRecord = await insertAssistantMessage(
-    sessionId,
-    agentResult.content,
+  const assistantMessageRecord = await updateAssistantMessage(existingAssistantMsg.id, {
+    content: agentResult.content,
     provider,
     model,
-    `req-${Date.now()}`,
+    requestId: `req-${Date.now()}`,
     apiMetadata,
-    "completed",
-    userMessageRecord.id
-  );
+    status: "completed",
+  });
 
-  // 7. Index completed conversation turn for cross-session semantic search (pgvector)
+  // 6. Index completed conversation turn for cross-session search (and enqueue retry job on embedding failure)
   await indexConversationTurn({
     userId,
     sessionId,
@@ -169,7 +188,7 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     assistantContent: assistantMessageRecord.content,
   });
 
-  // 8. Authoritative memory extraction: enqueue idempotent background job & trigger worker
+  // 7. Authoritative memory extraction: enqueue idempotent background job & trigger async worker
   const memoryJobKey = `mem-extract-${userMessageRecord.id}`;
   enqueueBackgroundJob(
     userId,
@@ -189,26 +208,14 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
       // Non-fatal if enqueueing background task encounters error
     });
 
-  // In test environments or when explicitly requested, execute inline for synchronous test assertions
-  if (process.env.SYNC_MEMORY_EXTRACTION === "true" || process.env.NODE_ENV === "test") {
-    const { extractAndSaveMemoriesInline } = await import("@/lib/agent/memory-extractor");
-    await extractAndSaveMemoriesInline({
-      userId,
-      sessionId,
-      userMessage: userMessageRecord.content,
-      assistantMessage: assistantMessageRecord.content,
-    });
-  }
-
-  // 10. Auto-generate title if session is still "New chat"
+  // 8. Auto-generate title if session is still "New chat"
   if (currentSession && currentSession.title === "New chat") {
-    const rawTitle = message.slice(0, 40).replace(/[\r\n]+/g, " ").trim();
+    const rawTitle = message
+      .slice(0, 40)
+      .replace(/[\r\n]+/g, " ")
+      .trim();
     const cleanTitle =
-      rawTitle.length > 0
-        ? rawTitle.length >= 40
-          ? `${rawTitle}...`
-          : rawTitle
-        : "Conversation";
+      rawTitle.length > 0 ? (rawTitle.length >= 40 ? `${rawTitle}...` : rawTitle) : "Conversation";
     await updateSessionForUser(userId, sessionId, { title: cleanTitle });
   } else {
     await touchSession(sessionId);

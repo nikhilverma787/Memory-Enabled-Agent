@@ -6,30 +6,140 @@ import {
   supersedeMemoryForUser,
 } from "@/lib/db/queries/memories";
 import { logger } from "@/lib/observability/logger";
+import { getLLMRouter, LLMRouter } from "@/lib/llm/router";
+import { getEnv } from "@/lib/env";
+
+export const MEMORY_CONFIDENCE_THRESHOLD = 0.7;
 
 export interface InlineMemoryExtractionInput {
   userId: string;
   sessionId: string;
   userMessage: string;
   assistantMessage?: string;
+  router?: LLMRouter;
+  throwOnError?: boolean;
 }
 
 export interface ExtractedMemoryItem {
   content: string;
   key: string;
   category: "global" | "contextual";
+  confidence: number;
+  evidenceQuote?: string;
   isCorrection: boolean;
 }
 
+const CLOSED_MEMORY_KEYS = new Set([
+  "pref_database",
+  "pref_programming_language",
+  "pref_framework",
+  "pref_cloud",
+  "pref_response_style",
+  "pref_editor",
+  "project_constraint",
+  "user_role",
+  "user_goal",
+]);
+
 /**
- * Parses user text for durable preferences, stack choices, constraints, and corrections.
+ * Structured LLM-based memory extractor with confidence gating (>= 0.70).
+ */
+export async function extractFactsWithLLM(
+  userMessage: string,
+  assistantMessage: string | undefined,
+  router?: LLMRouter
+): Promise<ExtractedMemoryItem[] | null> {
+  const trimmed = userMessage.trim();
+  if (!trimmed) return [];
+
+  const env = getEnv();
+  if (!router && env.LLM_PROVIDER === "mock") {
+    return null;
+  }
+
+  const llmRouter = router || getLLMRouter();
+  const systemPrompt = `You extract durable user facts, preferences, and corrections from a conversation turn.
+Return ONLY valid JSON matching:
+{
+  "facts": [
+    {
+      "key": "<one of: pref_database, pref_programming_language, pref_framework, pref_cloud, pref_response_style, pref_editor, project_constraint, user_role, user_goal, or snake_case fact_* >",
+      "value": "<concise standalone factual statement>",
+      "category": "global" | "contextual",
+      "confidence": <number 0.0 to 1.0>,
+      "evidence_quote": "<exact phrase from user message>",
+      "is_correction": <boolean>
+    }
+  ]
+}
+Only extract durable facts or explicit preferences/corrections. Return {"facts": []} for questions, greetings, or transient tasks.`;
+
+  try {
+    const res = await llmRouter.generate({
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: `User message: ${trimmed}\n${assistantMessage ? `Assistant reply: ${assistantMessage.slice(0, 500)}` : ""}`,
+        },
+      ],
+      temperature: 0,
+      maxOutputTokens: 500,
+    });
+
+    const jsonMatch = res.content.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+
+    const parsed = JSON.parse(jsonMatch[0]) as {
+      facts?: Array<{
+        key?: string;
+        value?: string;
+        category?: string;
+        confidence?: number;
+        evidence_quote?: string;
+        is_correction?: boolean;
+      }>;
+    };
+
+    if (!Array.isArray(parsed.facts)) return null;
+
+    const results: ExtractedMemoryItem[] = [];
+    for (const f of parsed.facts) {
+      const confidence = typeof f.confidence === "number" ? f.confidence : 0;
+      if (confidence < MEMORY_CONFIDENCE_THRESHOLD) continue;
+      const value = typeof f.value === "string" ? f.value.trim() : "";
+      if (!value) continue;
+      const rawKey = typeof f.key === "string" ? f.key.trim().toLowerCase() : "";
+      const key = CLOSED_MEMORY_KEYS.has(rawKey)
+        ? rawKey
+        : `fact_${rawKey.replace(/[^a-z0-9_]/g, "_").slice(0, 32) || "general"}`;
+      results.push({
+        content: value,
+        key,
+        category: f.category === "contextual" ? "contextual" : "global",
+        confidence: Math.max(0, Math.min(1, confidence)),
+        evidenceQuote: typeof f.evidence_quote === "string" ? f.evidence_quote : undefined,
+        isCorrection: Boolean(f.is_correction),
+      });
+    }
+    return results;
+  } catch (err) {
+    logger.warn("LLM memory extraction failed, falling back to heuristic pre-filter", {
+      error: String(err),
+    });
+    return null;
+  }
+}
+
+/**
+ * Deterministic whole-word heuristic pre-filter for offline/mock environments.
+ * Uses strict word-boundary checks so words like "feedback" or "reactive" never collide.
  */
 export function extractDurableFacts(userText: string): ExtractedMemoryItem[] {
   const items: ExtractedMemoryItem[] = [];
   const text = userText.trim();
   if (!text) return items;
 
-  // 1. Explicit Corrections (e.g., "I switched to PostgreSQL", "Actually use Python instead of Ruby")
   const correctionPatterns = [
     /(?:i switched to|i changed to|switched from \w+ to)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
     /(?:actually,? use|instead of [a-zA-Z0-9_.\-#+ ]+,? use)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
@@ -46,16 +156,18 @@ export function extractDurableFacts(userText: string): ExtractedMemoryItem[] {
           content: `User preference (updated): ${val}`,
           key,
           category: "global",
+          confidence: 0.9,
+          evidenceQuote: match[0],
           isCorrection: true,
         });
       }
     }
   }
 
-  // 2. Preferences & Tech Stack Declarations
   const preferencePatterns = [
-    /(?:i prefer|my preference is|always use|prefer)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
-    /(?:i work with|i am using|my stack is|i code in|we are using)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
+    /(?:i always prefer|i prefer|my preference is|always use|prefer)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
+    /(?:i work with|i am using|my stack is|i code in|we are using|we use|our team uses)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
+    /(?:my preferred cloud provider is)\s+([a-zA-Z0-9_.\-#+ ]+)/i,
     /(?:remember that|note that|keep in mind)\s+([a-zA-Z0-9_.\-#+ ,]+)/i,
   ];
 
@@ -65,12 +177,13 @@ export function extractDurableFacts(userText: string): ExtractedMemoryItem[] {
       const val = match[1].trim().replace(/[.,;]$/, "");
       if (val.length > 2 && val.length < 100) {
         const key = deriveLogicalKey(val);
-        // Avoid duplicate in same turn
         if (!items.some((i) => i.key === key)) {
           items.push({
             content: `User preference: ${val}`,
             key,
             category: "global",
+            confidence: 0.85,
+            evidenceQuote: match[0],
             isCorrection: false,
           });
         }
@@ -83,36 +196,45 @@ export function extractDurableFacts(userText: string): ExtractedMemoryItem[] {
 
 function deriveLogicalKey(snippet: string): string {
   const lower = snippet.toLowerCase();
-  if (lower.includes("postgres") || lower.includes("mysql") || lower.includes("sqlite") || lower.includes("database") || lower.includes("db")) {
+  if (/\b(postgres|postgresql|mysql|sqlite|mongodb|redis|database|databases|db)\b/.test(lower)) {
     return "pref_database";
   }
-  if (lower.includes("typescript") || lower.includes("python") || lower.includes("golang") || lower.includes("rust") || lower.includes("language")) {
+  if (/\b(typescript|javascript|python|golang|go|rust|kotlin|java|ruby|language)\b/.test(lower)) {
     return "pref_programming_language";
   }
-  if (lower.includes("react") || lower.includes("next") || lower.includes("vue") || lower.includes("svelte") || lower.includes("framework")) {
+  if (/\b(react|nextjs|next\.js|vue|svelte|angular|django|rails|express|framework)\b/.test(lower)) {
     return "pref_framework";
   }
-  return `pref_${lower.replace(/[^a-z0-9]/g, "_").slice(0, 30)}`;
+  if (/\b(aws|gcp|azure|cloud|cloudflare|vercel)\b/.test(lower)) {
+    return "pref_cloud";
+  }
+  return `pref_${lower
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 30)}`;
 }
 
 /**
- * Extracts and updates memories inline in a safe, non-blocking manner.
- * Handles memory conflicts by superseding existing memories with the same key.
+ * Extracts and updates memories using LLM structured extraction (with whole-word heuristic fallback in mock mode),
+ * enforces confidence >= 0.70, and supersedes outdated memories with the same key.
  */
 export async function extractAndSaveMemoriesInline(
   input: InlineMemoryExtractionInput
 ): Promise<void> {
-  const { userId, sessionId, userMessage } = input;
+  const { userId, sessionId, userMessage, assistantMessage, router, throwOnError = false } = input;
 
   try {
-    const facts = extractDurableFacts(userMessage);
+    const llmFacts = await extractFactsWithLLM(userMessage, assistantMessage, router);
+    const facts = (llmFacts !== null ? llmFacts : extractDurableFacts(userMessage)).filter(
+      (f) => f.confidence >= MEMORY_CONFIDENCE_THRESHOLD
+    );
     if (facts.length === 0) return;
 
     const embeddingService = getEmbeddingService();
+    const expectedDims = embeddingService.getDimensions();
 
     for (const fact of facts) {
       try {
-        // Check if an active memory with this key exists for the user
         const existingActive = await listMemoriesForUser(userId, {
           status: "active",
           key: fact.key,
@@ -121,19 +243,17 @@ export async function extractAndSaveMemoriesInline(
         let targetMemoryId: string | null = null;
 
         if (existingActive.length > 0) {
-          // If content is identical, skip to avoid redundant churn
           if (existingActive[0].content === fact.content) {
             continue;
           }
 
-          // Atomically supersede the existing conflicting memory
           const superseded = await supersedeMemoryForUser(
             userId,
             existingActive[0].id,
             fact.content,
             fact.category,
-            null,
-            fact.key
+            fact.key,
+            fact.confidence
           );
           if (superseded) {
             targetMemoryId = superseded.id;
@@ -145,29 +265,41 @@ export async function extractAndSaveMemoriesInline(
             });
           }
         } else {
-          // Create brand new memory
+          const exactExisting = await query<{ id: string }>(
+            `SELECT id FROM public.memories
+             WHERE user_id = $1 AND status = 'active' AND md5(content) = md5($2)
+             LIMIT 1`,
+            [userId, fact.content]
+          );
+          if (exactExisting.rows.length > 0) {
+            continue;
+          }
+
           const created = await createMemoryForUser(userId, fact.content, {
             category: fact.category,
             key: fact.key,
             sourceSessionId: sessionId,
+            confidence: fact.confidence,
           });
           targetMemoryId = created.id;
-          logger.info("Created new user memory inline", {
+          logger.info("Created new user memory", {
             userId,
             key: fact.key,
             memoryId: created.id,
+            confidence: fact.confidence,
           });
         }
 
-        // Generate and update vector embedding if memory was created or superseded
         if (targetMemoryId) {
           try {
             const vector = await embeddingService.generateEmbedding(fact.content);
-            if (vector && vector.length === 1536) {
+            if (vector && vector.length === expectedDims) {
               const vectorStr = `[${vector.join(",")}]`;
               await query(
-                `UPDATE public.memories SET embedding = $2, embedding_vec = $3::vector, updated_at = now() WHERE id = $1`,
-                [targetMemoryId, vector, vectorStr]
+                `UPDATE public.memories
+                 SET embedding = $2, embedding_vec = $3::vector, embedding_model = $4, updated_at = now()
+                 WHERE id = $1`,
+                [targetMemoryId, vector, vectorStr, embeddingService.getModelName?.() || null]
               );
             }
           } catch (embedErr) {
@@ -178,17 +310,27 @@ export async function extractAndSaveMemoriesInline(
           }
         }
       } catch (itemErr: unknown) {
-        // Unique constraint or concurrency race: safe ignore
-        if (itemErr instanceof Error && "code" in itemErr && (itemErr as { code: string }).code === "23505") {
-          logger.debug("Memory key collision during inline extraction, safely skipped", { key: fact.key });
+        if (
+          itemErr instanceof Error &&
+          "code" in itemErr &&
+          (itemErr as { code: string }).code === "23505"
+        ) {
+          logger.debug("Memory key collision during extraction, safely skipped", { key: fact.key });
+        } else if (throwOnError) {
+          throw itemErr;
         } else {
-          logger.warn("Failed to save individual extracted memory", { key: fact.key, error: String(itemErr) });
+          logger.warn("Failed to save individual extracted memory", {
+            key: fact.key,
+            error: String(itemErr),
+          });
         }
       }
     }
   } catch (err) {
-    // Non-fatal: memory extraction failure must NEVER break the chat response
-    logger.warn("Inline memory extraction encountered non-fatal error", {
+    if (throwOnError) {
+      throw err;
+    }
+    logger.warn("Memory extraction encountered non-fatal error", {
       userId,
       sessionId,
       error: String(err),

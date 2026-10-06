@@ -38,7 +38,11 @@ describe("Production Startup Validation Suite", () => {
     delete process.env.EMBEDDING_API_KEY;
     delete process.env.LLM_API_KEY;
 
-    const result = validateEmbeddingConfiguration({ nodeEnv: "production", provider: "openai", apiKey: "" });
+    const result = validateEmbeddingConfiguration({
+      nodeEnv: "production",
+      provider: "openai",
+      apiKey: "",
+    });
     expect(result.valid).toBe(false);
     expect(result.warning).toContain("no API key configured");
   });

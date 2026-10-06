@@ -1,4 +1,4 @@
-import { query } from "@/lib/db/client";
+import { query, withTransaction } from "@/lib/db/client";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool";
 export type MessageStatus = "pending" | "completed" | "failed";
@@ -26,9 +26,10 @@ export async function listMessagesForSession(
   offset = 0,
   order: "asc" | "desc" = "asc"
 ): Promise<Message[]> {
-  const orderClause = order === "desc" 
-    ? "ORDER BY m.created_at DESC, m.id DESC" 
-    : "ORDER BY m.created_at ASC, m.id ASC";
+  const orderClause =
+    order === "desc"
+      ? "ORDER BY m.created_at DESC, (CASE WHEN m.role = 'user' THEN 0 ELSE 1 END) DESC, m.id DESC"
+      : "ORDER BY m.created_at ASC, (CASE WHEN m.role = 'user' THEN 0 ELSE 1 END) ASC, m.id ASC";
 
   const result = await query<Message>(
     `SELECT m.id, m.session_id, m.role, m.content, m.provider, m.model,
@@ -44,10 +45,7 @@ export async function listMessagesForSession(
   return result.rows;
 }
 
-export async function countMessagesForSession(
-  userId: string,
-  sessionId: string
-): Promise<number> {
+export async function countMessagesForSession(userId: string, sessionId: string): Promise<number> {
   const result = await query<{ count: string }>(
     `SELECT COUNT(*)::text AS count
      FROM public.messages AS m
@@ -83,12 +81,137 @@ export async function insertAssistantMessage(
   parentMessageId?: string | null
 ): Promise<Message> {
   const result = await query<Message>(
-    `INSERT INTO public.messages (session_id, role, content, provider, model, request_id, status, api_metadata, parent_message_id)
-     VALUES ($1, 'assistant', $2, $3, $4, $5, $6, $7, $8)
+    `INSERT INTO public.messages (session_id, role, content, provider, model, request_id, status, api_metadata, parent_message_id, created_at)
+     VALUES (
+       $1, 'assistant', $2, $3, $4, $5, $6, $7, $8,
+       GREATEST(clock_timestamp(), COALESCE((SELECT created_at + interval '1 millisecond' FROM public.messages WHERE id = $8), clock_timestamp()))
+     )
      RETURNING id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at`,
-    [sessionId, content, provider, model, requestId || null, status, JSON.stringify(apiMetadata), parentMessageId || null]
+    [
+      sessionId,
+      content,
+      provider,
+      model,
+      requestId || null,
+      status,
+      JSON.stringify(apiMetadata),
+      parentMessageId || null,
+    ]
   );
   return result.rows[0];
+}
+
+export async function updateAssistantMessage(
+  messageId: string,
+  updates: {
+    content?: string;
+    provider?: string | null;
+    model?: string | null;
+    requestId?: string | null;
+    status?: MessageStatus;
+    apiMetadata?: Record<string, unknown>;
+  }
+): Promise<Message> {
+  const result = await query<Message>(
+    `UPDATE public.messages
+     SET content = COALESCE($2, content),
+         provider = COALESCE($3, provider),
+         model = COALESCE($4, model),
+         request_id = COALESCE($5, request_id),
+         status = COALESCE($6, status),
+         api_metadata = COALESCE($7::jsonb, api_metadata),
+         created_at = CASE WHEN $6 IN ('completed', 'failed') THEN GREATEST(created_at, clock_timestamp()) ELSE created_at END
+     WHERE id = $1
+     RETURNING id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at`,
+    [
+      messageId,
+      updates.content ?? null,
+      updates.provider ?? null,
+      updates.model ?? null,
+      updates.requestId ?? null,
+      updates.status ?? null,
+      updates.apiMetadata ? JSON.stringify(updates.apiMetadata) : null,
+    ]
+  );
+  return result.rows[0];
+}
+
+/**
+ * Atomically initializes (or resolves an existing) user + pending assistant turn pair.
+ * Handles concurrent duplicate clientTurnId races gracefully.
+ */
+export async function initializeChatTurnMessages(
+  sessionId: string,
+  userContent: string,
+  clientTurnId: string,
+  defaultProvider: string,
+  defaultModel: string
+): Promise<{ userMessage: Message; assistantMessage: Message }> {
+  try {
+    return await withTransaction(async (client) => {
+      const existingUser = await client.query<Message>(
+        `SELECT id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at
+         FROM public.messages
+         WHERE session_id = $1 AND client_turn_id = $2
+         LIMIT 1`,
+        [sessionId, clientTurnId]
+      );
+
+      let userMessage = existingUser.rows[0];
+      if (!userMessage) {
+        const insertedUser = await client.query<Message>(
+          `INSERT INTO public.messages (session_id, role, content, status, client_turn_id, created_at)
+           VALUES ($1, 'user', $2, 'completed', $3, clock_timestamp())
+           RETURNING id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at`,
+          [sessionId, userContent, clientTurnId]
+        );
+        userMessage = insertedUser.rows[0];
+      }
+
+      const existingAsst = await client.query<Message>(
+        `SELECT id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at
+         FROM public.messages
+         WHERE session_id = $1 AND parent_message_id = $2
+         ORDER BY created_at ASC, id ASC
+         LIMIT 1
+         FOR UPDATE`,
+        [sessionId, userMessage.id]
+      );
+
+      let assistantMessage = existingAsst.rows[0];
+      if (!assistantMessage) {
+        const insertedAsst = await client.query<Message>(
+          `INSERT INTO public.messages (session_id, role, content, provider, model, status, api_metadata, parent_message_id, created_at)
+           VALUES ($1, 'assistant', '', $2, $3, 'pending', '{}'::jsonb, $4, GREATEST(clock_timestamp(), $5::timestamptz + interval '1 millisecond'))
+           RETURNING id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at`,
+          [sessionId, defaultProvider, defaultModel, userMessage.id, userMessage.created_at]
+        );
+        assistantMessage = insertedAsst.rows[0];
+      }
+
+      return { userMessage, assistantMessage };
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && "code" in err && (err as { code: string }).code === "23505") {
+      const userMessage = await getMessageByTurnId(sessionId, clientTurnId);
+      if (userMessage) {
+        const assistantMessage =
+          (await getAssistantMessageForTurn(sessionId, userMessage.id)) ||
+          (await insertAssistantMessage(
+            sessionId,
+            "",
+            defaultProvider,
+            defaultModel,
+            undefined,
+            {},
+            "pending",
+            userMessage.id
+          ));
+        return { userMessage, assistantMessage };
+      }
+    }
+    throw err;
+  }
 }
 
 export async function getMessageByTurnId(
@@ -136,7 +259,7 @@ export async function getRecentMessagesForContext(
     `SELECT id, session_id, role, content, provider, model, request_id, status, api_metadata, client_turn_id, parent_message_id, embedding_model, created_at
      FROM public.messages
      WHERE session_id = $1 AND status = 'completed' ${excludeClause}
-     ORDER BY created_at DESC, id DESC
+     ORDER BY created_at DESC, (CASE WHEN role = 'user' THEN 0 ELSE 1 END) DESC, id DESC
      LIMIT $2`,
     params
   );

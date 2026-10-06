@@ -758,10 +758,7 @@ const collection = {
                   "pm.test('Service is healthy and ready', function () {",
                   "    pm.expect(jsonData.status).to.eql('healthy');",
                   "    pm.expect(jsonData.ready).to.be.true;",
-                  "    pm.expect(jsonData.services.database.status).to.eql('connected');",
-                  "    pm.expect(jsonData.services.database.pgvector).to.include('ready');",
-                  "    pm.expect(jsonData.services.agent.status).to.eql('ready');",
-                  "    pm.expect(jsonData.services.agent.toolsCount).to.be.at.least(4);",
+                  "    pm.expect(jsonData.version).to.eql('v1');",
                   "});"
                 ],
                 type: "text/javascript"

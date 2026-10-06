@@ -8,7 +8,11 @@ export const chatRequestSchema = z.object({
     .max(128)
     .optional()
     .default(() => crypto.randomUUID()),
-  message: z.string().trim().min(1, "Message cannot be empty").max(20000, "Message exceeds 20,000 characters"),
+  message: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(20000, "Message exceeds 20,000 characters"),
 });
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;

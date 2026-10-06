@@ -1,0 +1,110 @@
+x-app-env: &app-env
+  NODE_ENV: ${NODE_ENV:-production}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-conversation_ai}
+  AUTH_SECRET: ${AUTH_SECRET:-docker-local-dev-auth-secret-minimum-32-bytes}
+  DEV_AUTH_SECRET: ${DEV_AUTH_SECRET:-docker-local-dev-auth-secret-minimum-32-bytes}
+  ENCRYPTION_SECRET: ${ENCRYPTION_SECRET:-docker-local-dev-encryption-secret-32-bytes}
+  ALLOW_MOCK_LLM: ${ALLOW_MOCK_LLM:-true}
+  ALLOW_DEV_AUTH: ${ALLOW_DEV_AUTH:-true}
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_BASE_URL: ${LLM_BASE_URL:-}
+  LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-mock}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+  GMAIL_MCP_ENABLED: ${GMAIL_MCP_ENABLED:-false}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:3000/api/v1/integrations/gmail/callback}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001}
+  NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3000}
+  NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3001}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: conversation-ai-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-conversation_ai}
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5434}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-conversation_ai}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  migrate:
+    build: .
+    container_name: conversation-ai-migrate
+    environment:
+      <<: *app-env
+    command: ["npm", "run", "db:migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build: .
+    container_name: conversation-ai-backend
+    environment:
+      <<: *app-env
+    command: ["npm", "run", "start:backend"]
+    ports:
+      - "3000:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  frontend:
+    build: .
+    container_name: conversation-ai-frontend
+    environment:
+      <<: *app-env
+      API_PROXY_TARGET: http://backend:3000
+    command: ["npm", "run", "start:frontend"]
+    ports:
+      - "3001:3001"
+    depends_on:
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  worker:
+    build: .
+    container_name: conversation-ai-worker
+    environment:
+      <<: *app-env
+    command: ["npm", "run", "worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  test:
+    build: .
+    profiles: ["test"]
+    environment:
+      <<: *app-env
+      NODE_ENV: test
+    command:
+      - sh
+      - -c
+      - "npm run typecheck && npm run lint && npm run format && npm run test:unit && npm run test:integration"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+volumes:
+  pgdata:

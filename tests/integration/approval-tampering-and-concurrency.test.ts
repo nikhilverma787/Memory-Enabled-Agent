@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { query } from "@/lib/db/client";
 import { approvalService } from "@/lib/agent/approval/approval-service";
-import { generateOAuthState } from "@/lib/security/encryption";
-import { gmailOAuth } from "@/lib/integrations/gmail/gmail-oauth";
+import { gmailOAuth, createMockOAuthTokenExchanger } from "@/lib/integrations/gmail/gmail-oauth";
 
 describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () => {
   let testUserId: string;
@@ -26,8 +25,12 @@ describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () 
     testSessionId = sessionRes.rows[0].id;
 
     // Connect mock Gmail so execution dispatch succeeds
-    const state = generateOAuthState(testUserId);
-    await gmailOAuth.exchangeCodeForTokens("mock-auth-code-123", state);
+    gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("approval-sec@gmail.com"));
+    const { state, nonce } = await gmailOAuth.createAuthorizationUrl(testUserId);
+    await gmailOAuth.exchangeCodeForTokens("mock-auth-code-123", state, {
+      expectedUserId: testUserId,
+      expectedNonce: nonce,
+    });
   });
 
   afterEach(async () => {
@@ -57,9 +60,9 @@ describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () 
     );
 
     // When legitimate user approves, the hash verification MUST catch the modification
-    await expect(
-      approvalService.approveAndExecuteAction(testUserId, action.id)
-    ).rejects.toThrow("Content hash mismatch detected");
+    await expect(approvalService.approveAndExecuteAction(testUserId, action.id)).rejects.toThrow(
+      "Content hash mismatch detected"
+    );
 
     // Action status must be marked failed
     const checkRes = await query<{ status: string; error_message: string }>(
@@ -132,8 +135,8 @@ describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () 
       expiresInHours: -1, // Expired immediately in the past
     });
 
-    await expect(
-      approvalService.approveAndExecuteAction(testUserId, action.id)
-    ).rejects.toThrow("Action has expired");
+    await expect(approvalService.approveAndExecuteAction(testUserId, action.id)).rejects.toThrow(
+      "Action has expired"
+    );
   });
 });

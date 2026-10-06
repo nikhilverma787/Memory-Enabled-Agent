@@ -1,4 +1,5 @@
 import { ChatMessage } from "@/lib/llm/types";
+import { ApiError } from "@/lib/api/api-error";
 
 export interface TokenBudgetConfig {
   maxContextTokens: number;
@@ -8,22 +9,101 @@ export interface TokenBudgetConfig {
   maxHistoricalTokens?: number;
 }
 
+const MODEL_CONTEXT_WINDOWS: Array<{ match: RegExp; contextTokens: number }> = [
+  { match: /claude-3|claude-sonnet-4|claude-opus-4/i, contextTokens: 200000 },
+  { match: /gemini-2\.|gemini-1\.5/i, contextTokens: 128000 },
+  { match: /gpt-4o|gpt-4\.1|o1|o3|o4/i, contextTokens: 128000 },
+  { match: /gpt-4-turbo/i, contextTokens: 128000 },
+  { match: /gpt-3\.5/i, contextTokens: 16385 },
+  { match: /llama3|llama-3|qwen|mistral/i, contextTokens: 32768 },
+  { match: /mock/i, contextTokens: 16384 },
+];
+
+export function getModelContextWindow(model?: string): number {
+  const override = process.env.LLM_CONTEXT_WINDOW
+    ? parseInt(process.env.LLM_CONTEXT_WINDOW, 10)
+    : NaN;
+  if (Number.isFinite(override) && override >= 1024) {
+    return override;
+  }
+  const modelName = model || process.env.LLM_MODEL || "gpt-4o-mini";
+  for (const entry of MODEL_CONTEXT_WINDOWS) {
+    if (entry.match.test(modelName)) {
+      return entry.contextTokens;
+    }
+  }
+  return 16384;
+}
+
+export function getTokenBudgetConfigForModel(model?: string): TokenBudgetConfig {
+  const maxContextTokens = getModelContextWindow(model);
+  return {
+    maxContextTokens,
+    reservedOutputTokens: Math.min(2048, Math.floor(maxContextTokens * 0.15)),
+    safetyMarginTokens: Math.min(512, Math.floor(maxContextTokens * 0.05)),
+    maxMemoryTokens: Math.min(1200, Math.floor(maxContextTokens * 0.1)),
+    maxHistoricalTokens: Math.min(1800, Math.floor(maxContextTokens * 0.15)),
+  };
+}
+
 export const defaultTokenBudgetConfig: TokenBudgetConfig = {
-  maxContextTokens: 4096,
+  maxContextTokens: 16384,
   reservedOutputTokens: 1024,
   safetyMarginTokens: 256,
-  maxMemoryTokens: 400,
-  maxHistoricalTokens: 600,
+  maxMemoryTokens: 1000,
+  maxHistoricalTokens: 1500,
 };
 
+/**
+ * Improved token estimator that accounts for ASCII words, dense JSON/code punctuation,
+ * and multi-byte/non-ASCII characters while preserving ~4 chars/token on plain ASCII text.
+ */
 export function estimateTokens(text: string): number {
   if (!text) return 0;
-  // Standard heuristic: ~4 characters per token in English + whitespace handling
-  return Math.ceil(text.length / 4);
+
+  let nonAsciiCount = 0;
+  let denseSymbolCount = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code > 127) {
+      nonAsciiCount++;
+    } else if (
+      code === 123 ||
+      code === 125 || // { }
+      code === 91 ||
+      code === 93 || // [ ]
+      code === 34 ||
+      code === 58 ||
+      code === 44 // " : ,
+    ) {
+      denseSymbolCount++;
+    }
+  }
+
+  const asciiLength = text.length - nonAsciiCount;
+  const baseAsciiTokens = Math.ceil(asciiLength / 4);
+  const denseAdjustment = Math.floor(denseSymbolCount / 3);
+  const nonAsciiTokens = Math.ceil(nonAsciiCount * 0.75);
+
+  return Math.max(1, baseAsciiTokens + denseAdjustment + nonAsciiTokens);
 }
 
 export function estimateMessagesTokens(messages: ChatMessage[]): number {
-  return messages.reduce((acc, m) => acc + estimateTokens(m.content) + 4, 0); // 4 tokens per message overhead
+  return messages.reduce((acc, m) => {
+    const contentTokens = estimateTokens(m.content || "");
+    const toolCallsTokens = m.tool_calls ? estimateTokens(JSON.stringify(m.tool_calls)) : 0;
+    return acc + contentTokens + toolCallsTokens + 4;
+  }, 0);
+}
+
+export function estimateToolsTokens(
+  tools: Array<{
+    type: string;
+    function: { name: string; description?: string; parameters?: unknown };
+  }>
+): number {
+  if (!tools || tools.length === 0) return 0;
+  return estimateTokens(JSON.stringify(tools));
 }
 
 export function enforceTokenBudget(
@@ -32,7 +112,8 @@ export function enforceTokenBudget(
   historicalExcerpts: string[],
   recentMessages: ChatMessage[],
   currentUserMessage: string,
-  config: TokenBudgetConfig = defaultTokenBudgetConfig
+  config: TokenBudgetConfig = defaultTokenBudgetConfig,
+  extraMandatoryTokens = 0
 ): {
   systemPrompt: string;
   includedMemories: string[];
@@ -46,17 +127,17 @@ export function enforceTokenBudget(
   const currentMsgTokens = estimateTokens(currentUserMessage) + 4;
   const systemTokens = estimateTokens(systemPrompt) + 4;
 
-  let remainingTokens = allowedInputTokens - currentMsgTokens - systemTokens;
+  let remainingTokens = allowedInputTokens - currentMsgTokens - systemTokens - extraMandatoryTokens;
 
   if (remainingTokens < 0) {
-    // Current message is too large for the model's budget
-    throw new Error(
-      `User message is too large (${currentMsgTokens} tokens) for the available context budget (${allowedInputTokens} tokens)`
+    throw ApiError.badRequest(
+      `User message is too large (${currentMsgTokens} tokens) for the available context budget (${Math.max(0, allowedInputTokens - systemTokens - extraMandatoryTokens)} tokens)`,
+      { code: "MESSAGE_TOO_LARGE", currentMsgTokens, allowedInputTokens }
     );
   }
 
   // Priority allocation:
-  // 1. Current user message & system prompt (already deducted above)
+  // 1. Current user message, system prompt, and mandatory agent/tool overhead (deducted above)
   // 2. Recent same-session messages from newest to oldest
   const reversedRecent = [...recentMessages].reverse();
   const selectedRecentReversed: ChatMessage[] = [];
@@ -74,16 +155,13 @@ export function enforceTokenBudget(
   const includedRecentMessages = selectedRecentReversed.reverse();
 
   // 3. Relevant long-term memories (capped by configurable maxMemoryTokens)
-  const memoryTokenLimit = config.maxMemoryTokens ?? 400;
+  const memoryTokenLimit = config.maxMemoryTokens ?? 1000;
   let memoryTokensUsed = 0;
   const includedMemories: string[] = [];
 
   for (const mem of memories) {
     const memTokens = estimateTokens(mem) + 2;
-    if (
-      remainingTokens >= memTokens &&
-      memoryTokensUsed + memTokens <= memoryTokenLimit
-    ) {
+    if (remainingTokens >= memTokens && memoryTokensUsed + memTokens <= memoryTokenLimit) {
       includedMemories.push(mem);
       remainingTokens -= memTokens;
       memoryTokensUsed += memTokens;
@@ -91,7 +169,7 @@ export function enforceTokenBudget(
   }
 
   // 4. Relevant cross-session historical excerpts (capped by configurable maxHistoricalTokens)
-  const historicalTokenLimit = config.maxHistoricalTokens ?? 600;
+  const historicalTokenLimit = config.maxHistoricalTokens ?? 1500;
   let historicalTokensUsed = 0;
   const includedHistoricalExcerpts: string[] = [];
 
@@ -114,4 +192,57 @@ export function enforceTokenBudget(
     includedRecentMessages,
     currentUserMessage,
   };
+}
+
+/**
+ * Re-checks total message + tool schema budget during multi-step agent loops.
+ * Summarizes/truncates older tool observations while preserving system prompt, latest user turn,
+ * and most recent step observations so multi-step runs cannot overflow the model context window.
+ */
+export function compactMessagesForModelBudget(
+  messages: ChatMessage[],
+  toolsTokens: number,
+  config: TokenBudgetConfig = getTokenBudgetConfigForModel()
+): ChatMessage[] {
+  const allowedTokens =
+    config.maxContextTokens - config.reservedOutputTokens - config.safetyMarginTokens - toolsTokens;
+
+  if (allowedTokens <= 256 || estimateMessagesTokens(messages) <= allowedTokens) {
+    return messages;
+  }
+
+  const compacted = messages.map((m) => ({ ...m }));
+
+  // Pass 1: Truncate older tool observations (keep the last 2 messages intact)
+  const protectTailCount = 2;
+  for (let i = 0; i < compacted.length - protectTailCount; i++) {
+    if (estimateMessagesTokens(compacted) <= allowedTokens) break;
+    const msg = compacted[i];
+    const isToolObservation =
+      msg.role === "tool" || (msg.role === "user" && msg.content.startsWith("Observation:"));
+    if (isToolObservation && msg.content.length > 300) {
+      msg.content = `${msg.content.slice(0, 260)}\n[... Earlier tool observation compacted to fit model token budget ...]`;
+    }
+  }
+
+  // Pass 2: Drop oldest non-system history messages if still over budget
+  let idx = 0;
+  while (
+    estimateMessagesTokens(compacted) > allowedTokens &&
+    idx < compacted.length - protectTailCount
+  ) {
+    if (compacted[idx].role === "system") {
+      idx++;
+      continue;
+    }
+    // Never remove an assistant tool_call without removing its matching tool messages
+    const removed = compacted.splice(idx, 1)[0];
+    if (removed.tool_calls && removed.tool_calls.length > 0) {
+      while (idx < compacted.length && compacted[idx].role === "tool") {
+        compacted.splice(idx, 1);
+      }
+    }
+  }
+
+  return compacted;
 }

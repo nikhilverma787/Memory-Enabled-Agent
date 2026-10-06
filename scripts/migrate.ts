@@ -7,8 +7,22 @@ dotenv.config();
 
 import { query, closeDbPool } from "../lib/db/client";
 
+async function waitForDatabase(maxAttempts = 10, delayMs = 2000) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await query("SELECT 1");
+      return;
+    } catch (err) {
+      if (attempt === maxAttempts) throw err;
+      console.log(`Waiting for PostgreSQL (${attempt}/${maxAttempts})...`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 async function runMigrations() {
   console.log("🚀 Starting database migrations...");
+  await waitForDatabase();
   const migrationsDir = path.join(__dirname, "../supabase/migrations");
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
 

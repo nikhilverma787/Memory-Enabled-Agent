@@ -20,24 +20,41 @@ export interface JsonRpcResponse {
   };
 }
 
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"] as const;
+
 export class McpServer {
   private registry = getToolRegistry();
   private executor = getToolExecutor();
 
+  /**
+   * Handles a single JSON-RPC 2.0 / MCP request.
+   * Returns `null` for JSON-RPC notifications (no `id` or `notifications/*`), which must never receive a response body.
+   */
   async handleRequest(
     userId: string,
     req: JsonRpcRequest,
     contextInfo: { sessionId?: string; clientTurnId?: string } = {}
-  ): Promise<JsonRpcResponse> {
-    const rpcId = req.id ?? null;
+  ): Promise<JsonRpcResponse | null> {
+    const isNotification =
+      req?.id === undefined ||
+      (typeof req?.method === "string" && req.method.startsWith("notifications/"));
 
-    if (req.jsonrpc !== "2.0" || !req.method) {
+    if (!req || req.jsonrpc !== "2.0" || typeof req.method !== "string" || !req.method) {
+      if (isNotification) return null;
       return {
         jsonrpc: "2.0",
-        id: rpcId,
+        id: req?.id ?? null,
         error: { code: -32600, message: "Invalid JSON-RPC 2.0 Request" },
       };
     }
+
+    // Notifications (e.g. notifications/initialized, notifications/cancelled) must not be answered
+    if (isNotification) {
+      logger.debug("Received MCP notification", { method: req.method, userId });
+      return null;
+    }
+
+    const rpcId = req.id ?? null;
 
     logger.info("Handling MCP JSON-RPC method", {
       method: req.method,
@@ -46,21 +63,41 @@ export class McpServer {
     });
 
     switch (req.method) {
-      case "initialize":
+      case "ping":
+        return {
+          jsonrpc: "2.0",
+          id: rpcId,
+          result: {},
+        };
+
+      case "initialize": {
+        const requestedVersion =
+          typeof req.params?.protocolVersion === "string"
+            ? req.params.protocolVersion
+            : "2025-03-26";
+        const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(
+          requestedVersion as (typeof SUPPORTED_PROTOCOL_VERSIONS)[number]
+        )
+          ? requestedVersion
+          : "2025-03-26";
+
         return {
           jsonrpc: "2.0",
           id: rpcId,
           result: {
-            protocolVersion: "2024-11-05",
+            protocolVersion: negotiatedVersion,
             serverInfo: {
               name: "conversation-ai-mcp",
-              version: "1.0.0",
+              version: "1.1.0",
             },
             capabilities: {
-              tools: {},
+              tools: {
+                listChanged: false,
+              },
             },
           },
         };
+      }
 
       case "tools/list": {
         const tools = this.registry.listTools();
@@ -74,14 +111,26 @@ export class McpServer {
       }
 
       case "tools/call": {
-        const toolName = req.params?.name as string;
-        const args = (req.params?.arguments || {}) as Record<string, unknown>;
+        const toolName = typeof req.params?.name === "string" ? req.params.name.trim() : "";
+        const args = (
+          req.params?.arguments && typeof req.params.arguments === "object"
+            ? req.params.arguments
+            : {}
+        ) as Record<string, unknown>;
 
         if (!toolName) {
           return {
             jsonrpc: "2.0",
             id: rpcId,
             error: { code: -32602, message: "Missing tool name in params" },
+          };
+        }
+
+        if (!this.registry.has(toolName)) {
+          return {
+            jsonrpc: "2.0",
+            id: rpcId,
+            error: { code: -32602, message: `Unknown tool: ${toolName}` },
           };
         }
 
@@ -96,35 +145,27 @@ export class McpServer {
           15000
         );
 
-        if (executionResult.status === "rejected") {
-          return {
-            jsonrpc: "2.0",
-            id: rpcId,
-            error: {
-              code: -32602,
-              message: executionResult.error || "Tool call rejected due to invalid arguments or permissions",
-            },
+        // Per MCP spec, tool execution errors/rejections/timeouts belong in result.isError = true
+        if (executionResult.status !== "success") {
+          const errorPayload = {
+            status: executionResult.status,
+            error: executionResult.error || "Tool execution failed",
+            ...(executionResult.result && typeof executionResult.result === "object"
+              ? (executionResult.result as Record<string, unknown>)
+              : {}),
           };
-        }
 
-        if (executionResult.status === "timed_out") {
           return {
             jsonrpc: "2.0",
             id: rpcId,
-            error: {
-              code: -32000,
-              message: `Tool execution timed out: ${executionResult.error}`,
-            },
-          };
-        }
-
-        if (executionResult.status === "failed") {
-          return {
-            jsonrpc: "2.0",
-            id: rpcId,
-            error: {
-              code: -32603,
-              message: executionResult.error || "Tool execution failed",
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify(errorPayload, null, 2),
+                },
+              ],
             },
           };
         }
@@ -133,6 +174,7 @@ export class McpServer {
           jsonrpc: "2.0",
           id: rpcId,
           result: {
+            isError: false,
             content: [
               {
                 type: "text",
@@ -150,6 +192,21 @@ export class McpServer {
           error: { code: -32601, message: `Method not found: ${req.method}` },
         };
     }
+  }
+
+  async handleBatch(
+    userId: string,
+    requests: JsonRpcRequest[],
+    contextInfo: { sessionId?: string; clientTurnId?: string } = {}
+  ): Promise<JsonRpcResponse[]> {
+    const responses: JsonRpcResponse[] = [];
+    for (const item of requests) {
+      const res = await this.handleRequest(userId, item, contextInfo);
+      if (res !== null) {
+        responses.push(res);
+      }
+    }
+    return responses;
   }
 }
 

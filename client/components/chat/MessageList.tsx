@@ -45,7 +45,8 @@ export const MessageList: FC<MessageListProps> = ({
         </div>
         <h2 className="text-xl font-semibold text-white">How can I help you today?</h2>
         <p className="text-xs text-zinc-400 max-w-sm mt-1.5 leading-relaxed">
-          Ask questions, generate code, explore architecture patterns, or search your saved memories.
+          Ask questions, generate code, explore architecture patterns, or search your saved
+          memories.
         </p>
       </div>
     );
@@ -69,7 +70,10 @@ export const MessageList: FC<MessageListProps> = ({
               ) : (
                 <>
                   <ArrowUp className="w-3 h-3 text-zinc-400" />
-                  <span>Load earlier messages {totalMessages ? `(${messages.length} of ${totalMessages})` : ""}</span>
+                  <span>
+                    Load earlier messages{" "}
+                    {totalMessages ? `(${messages.length} of ${totalMessages})` : ""}
+                  </span>
                 </>
               )}
             </button>

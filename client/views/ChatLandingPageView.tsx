@@ -73,7 +73,8 @@ export function ChatLandingPageView() {
             Memory-Enabled Conversational AI
           </h1>
           <p className="text-sm text-zinc-400 max-w-md mx-auto leading-relaxed">
-            What can I help you with today? Chat history, persistent memories, and cross-session knowledge are seamlessly indexed.
+            What can I help you with today? Chat history, persistent memories, and cross-session
+            knowledge are seamlessly indexed.
           </p>
         </div>
 

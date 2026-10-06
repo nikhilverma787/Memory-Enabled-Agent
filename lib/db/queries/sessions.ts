@@ -39,10 +39,7 @@ export async function countSessionsForUser(userId: string): Promise<number> {
   return parseInt(result.rows[0]?.count || "0", 10);
 }
 
-export async function createSessionForUser(
-  userId: string,
-  title = "New chat"
-): Promise<Session> {
+export async function createSessionForUser(userId: string, title = "New chat"): Promise<Session> {
   const result = await query<Session>(
     `INSERT INTO public.sessions (user_id, title, status)
      VALUES ($1, $2, 'active')
@@ -123,10 +120,7 @@ export async function touchSession(sessionId: string): Promise<void> {
   );
 }
 
-export async function deleteSessionForUser(
-  userId: string,
-  sessionId: string
-): Promise<boolean> {
+export async function deleteSessionForUser(userId: string, sessionId: string): Promise<boolean> {
   const result = await query(
     `DELETE FROM public.sessions
      WHERE id = $1 AND user_id = $2`,

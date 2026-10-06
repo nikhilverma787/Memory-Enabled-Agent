@@ -35,16 +35,20 @@ export class BackgroundWorker {
         }
 
         const embeddingService = getEmbeddingService();
+        const expectedDims = embeddingService.getDimensions();
         const vector = await embeddingService.generateEmbedding(payload.content);
-        if (vector) {
-          const vectorStr = `[${vector.join(",")}]`;
-          await query(
-            `UPDATE public.conversation_turns
-             SET embedding = $2, embedding_vec = $3::vector, status = 'completed', updated_at = now()
-             WHERE id = $1`,
-            [payload.turnId, vector, vectorStr]
+        if (!vector || vector.length !== expectedDims) {
+          throw new Error(
+            "Embedding generation returned null or mismatched dimensions for turn_indexing"
           );
         }
+        const vectorStr = `[${vector.join(",")}]`;
+        await query(
+          `UPDATE public.conversation_turns
+           SET embedding = $2, embedding_vec = $3::vector, embedding_model = $4, status = 'completed', last_error = null, updated_at = now()
+           WHERE id = $1`,
+          [payload.turnId, vector, vectorStr, embeddingService.getModelName?.() || null]
+        );
         break;
       }
 
@@ -55,16 +59,20 @@ export class BackgroundWorker {
         }
 
         const embeddingService = getEmbeddingService();
+        const expectedDims = embeddingService.getDimensions();
         const vector = await embeddingService.generateEmbedding(payload.content);
-        if (vector) {
-          const vectorStr = `[${vector.join(",")}]`;
-          await query(
-            `UPDATE public.memories
-             SET embedding = $2, embedding_vec = $3::vector, updated_at = now()
-             WHERE id = $1`,
-            [payload.memoryId, vector, vectorStr]
+        if (!vector || vector.length !== expectedDims) {
+          throw new Error(
+            "Embedding generation returned null or mismatched dimensions for memory_indexing"
           );
         }
+        const vectorStr = `[${vector.join(",")}]`;
+        await query(
+          `UPDATE public.memories
+           SET embedding = $2, embedding_vec = $3::vector, embedding_model = $4, updated_at = now()
+           WHERE id = $1`,
+          [payload.memoryId, vector, vectorStr, embeddingService.getModelName?.() || null]
+        );
         break;
       }
 
@@ -79,12 +87,13 @@ export class BackgroundWorker {
           throw new Error("Missing userMessage in memory_extraction payload");
         }
 
-        // Authoritative background memory extraction using the canonical extractor
+        // Authoritative background memory extraction; errors propagate to markJobFailed for backoff retries
         await extractAndSaveMemoriesInline({
           userId: job.user_id,
           sessionId: payload.sessionId,
           userMessage: payload.userMessage,
           assistantMessage: payload.assistantMessage,
+          throwOnError: true,
         });
         break;
       }

@@ -8,6 +8,7 @@ export interface HistoricalMessageExcerpt {
   role: string;
   content: string;
   createdAt: string;
+  retrievalMethod?: "native_vector" | "custom_vector" | "keyword";
 }
 
 export async function searchUserHistory(
@@ -38,6 +39,7 @@ export async function searchUserHistory(
         role: "user",
         content: t.userContent,
         createdAt: t.userCreatedAt || t.createdAt || new Date().toISOString(),
+        retrievalMethod: t.retrievalMethod,
       });
       excerpts.push({
         messageId: `${t.turnId}-assistant`,
@@ -46,12 +48,13 @@ export async function searchUserHistory(
         role: "assistant",
         content: t.assistantContent,
         createdAt: t.assistantCreatedAt || t.createdAt || new Date().toISOString(),
+        retrievalMethod: t.retrievalMethod,
       });
     }
     return excerpts;
   }
 
-  // 2. Fallback to direct messages table full-text search with complete exchange reconstruction
+  // 2. Fallback to direct messages table full-text search with single-query exchange reconstruction
   const keywords = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
@@ -61,7 +64,7 @@ export async function searchUserHistory(
   if (keywords.length === 0) return [];
 
   const orQuery = keywords.join(" | ");
-  const params: unknown[] = [userId, orQuery, keywords, limit];
+  const params: unknown[] = [userId, orQuery, trimmed, limit];
   let excludeClause = "";
 
   if (currentSessionId) {
@@ -77,18 +80,29 @@ export async function searchUserHistory(
            m.content,
            m.parent_message_id,
            m.created_at,
+           a.id AS child_id,
+           a.content AS child_content,
+           a.created_at AS child_created_at,
+           p.id AS parent_id,
+           p.content AS parent_content,
+           p.created_at AS parent_created_at,
            ts_rank(to_tsvector('english', m.content), to_tsquery('english', $2)) AS rank
     FROM public.messages AS m
     JOIN public.sessions AS s ON s.id = m.session_id
+    LEFT JOIN LATERAL (
+      SELECT id, content, created_at
+      FROM public.messages
+      WHERE session_id = m.session_id AND parent_message_id = m.id
+      ORDER BY created_at ASC, id ASC
+      LIMIT 1
+    ) a ON m.role = 'user'
+    LEFT JOIN public.messages AS p ON m.role = 'assistant' AND p.id = m.parent_message_id
     WHERE s.user_id = $1
       AND m.status = 'completed'
       ${excludeClause}
       AND (
         to_tsvector('english', m.content) @@ to_tsquery('english', $2)
-        OR EXISTS (
-          SELECT 1 FROM unnest($3::text[]) AS kw
-          WHERE m.content ILIKE '%' || kw || '%'
-        )
+        OR to_tsvector('english', m.content) @@ websearch_to_tsquery('english', $3)
       )
     ORDER BY rank DESC, m.created_at DESC, m.id ASC
     LIMIT $4
@@ -100,8 +114,13 @@ export async function searchUserHistory(
     session_title: string;
     role: string;
     content: string;
-    parent_message_id: string | null;
     created_at: string;
+    child_id: string | null;
+    child_content: string | null;
+    child_created_at: string | null;
+    parent_id: string | null;
+    parent_content: string | null;
+    parent_created_at: string | null;
   }
 
   const result = await query<MatchedRow>(sql, params);
@@ -114,35 +133,17 @@ export async function searchUserHistory(
 
     if (row.role === "user") {
       userMsg = { id: row.id, content: row.content, createdAt: row.created_at };
-      let asstRes = await query<{ id: string; content: string; created_at: string }>(
-        `SELECT id, content, created_at FROM public.messages WHERE session_id = $1 AND parent_message_id = $2 LIMIT 1`,
-        [row.session_id, row.id]
-      );
-      if (!asstRes.rows[0]) {
-        asstRes = await query<{ id: string; content: string; created_at: string }>(
-          `SELECT id, content, created_at FROM public.messages WHERE session_id = $1 AND role = 'assistant' AND created_at >= $2 ORDER BY created_at ASC, id ASC LIMIT 1`,
-          [row.session_id, row.created_at]
-        );
-      }
-      if (asstRes.rows[0]) {
-        asstMsg = { id: asstRes.rows[0].id, content: asstRes.rows[0].content, createdAt: asstRes.rows[0].created_at };
+      if (row.child_id && row.child_content !== null && row.child_created_at) {
+        asstMsg = { id: row.child_id, content: row.child_content, createdAt: row.child_created_at };
       }
     } else if (row.role === "assistant") {
       asstMsg = { id: row.id, content: row.content, createdAt: row.created_at };
-      let userRes = row.parent_message_id
-        ? await query<{ id: string; content: string; created_at: string }>(
-            `SELECT id, content, created_at FROM public.messages WHERE id = $1 LIMIT 1`,
-            [row.parent_message_id]
-          )
-        : { rows: [] };
-      if (!userRes.rows[0]) {
-        userRes = await query<{ id: string; content: string; created_at: string }>(
-          `SELECT id, content, created_at FROM public.messages WHERE session_id = $1 AND role = 'user' AND created_at <= $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
-          [row.session_id, row.created_at]
-        );
-      }
-      if (userRes.rows[0]) {
-        userMsg = { id: userRes.rows[0].id, content: userRes.rows[0].content, createdAt: userRes.rows[0].created_at };
+      if (row.parent_id && row.parent_content !== null && row.parent_created_at) {
+        userMsg = {
+          id: row.parent_id,
+          content: row.parent_content,
+          createdAt: row.parent_created_at,
+        };
       }
     }
 
@@ -150,7 +151,6 @@ export async function searchUserHistory(
       const turnKey = `${userMsg.id}-${asstMsg.id}`;
       if (!seenTurnKeys.has(turnKey)) {
         seenTurnKeys.add(turnKey);
-        // Include the directly matching message first, followed by its conversation counterpart
         const first = row.role === "assistant" ? asstMsg : userMsg;
         const second = row.role === "assistant" ? userMsg : asstMsg;
         const firstRole = row.role === "assistant" ? "assistant" : "user";
@@ -163,6 +163,7 @@ export async function searchUserHistory(
           role: firstRole,
           content: first.content,
           createdAt: first.createdAt,
+          retrievalMethod: "keyword",
         });
         excerpts.push({
           messageId: second.id,
@@ -171,20 +172,20 @@ export async function searchUserHistory(
           role: secondRole,
           content: second.content,
           createdAt: second.createdAt,
+          retrievalMethod: "keyword",
         });
       }
-    } else {
-      if (!seenTurnKeys.has(row.id)) {
-        seenTurnKeys.add(row.id);
-        excerpts.push({
-          messageId: row.id,
-          sessionId: row.session_id,
-          sessionTitle: row.session_title,
-          role: row.role,
-          content: row.content,
-          createdAt: row.created_at,
-        });
-      }
+    } else if (!seenTurnKeys.has(row.id)) {
+      seenTurnKeys.add(row.id);
+      excerpts.push({
+        messageId: row.id,
+        sessionId: row.session_id,
+        sessionTitle: row.session_title,
+        role: row.role,
+        content: row.content,
+        createdAt: row.created_at,
+        retrievalMethod: "keyword",
+      });
     }
   }
 

@@ -17,9 +17,10 @@ export function parseAgentDecision(response: GenerateResult): AgentDecision {
     const parsedCalls = response.toolCalls.map((tc) => {
       let args: Record<string, unknown> = {};
       try {
-        args = typeof tc.function.arguments === "string"
-          ? JSON.parse(tc.function.arguments)
-          : tc.function.arguments || {};
+        args =
+          typeof tc.function.arguments === "string"
+            ? JSON.parse(tc.function.arguments)
+            : tc.function.arguments || {};
       } catch {
         args = {};
       }
@@ -27,18 +28,24 @@ export function parseAgentDecision(response: GenerateResult): AgentDecision {
         id: tc.id,
         name: tc.function.name,
         arguments: args,
+        ...(typeof tc.function.arguments === "string"
+          ? { rawArguments: tc.function.arguments }
+          : {}),
+        ...(tc.extra_content ? { extra_content: tc.extra_content } : {}),
       };
     });
 
     return {
       type: "tool_call",
       thought: content || undefined,
+      usedNativeToolCalls: true,
       toolCalls: parsedCalls,
     };
   }
 
   // 2. Structured JSON Decision Block (e.g. ```json { "type": "tool_call", ... } ``` or raw JSON)
-  const jsonMatch = content.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/) || content.match(/^(\{[\s\S]*\})$/);
+  const jsonMatch =
+    content.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/) || content.match(/^(\{[\s\S]*\})$/);
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[1]);
@@ -54,17 +61,23 @@ export function parseAgentDecision(response: GenerateResult): AgentDecision {
           return {
             type: "tool_call",
             thought: parsed.thought,
-            toolCalls: [{
-              name: parsed.action,
-              arguments: (parsed.actionInput || parsed.arguments || {}) as Record<string, unknown>,
-            }],
+            toolCalls: [
+              {
+                name: parsed.action,
+                arguments: (parsed.actionInput || parsed.arguments || {}) as Record<
+                  string,
+                  unknown
+                >,
+              },
+            ],
           };
         }
         if (parsed.type === "clarification" || parsed.clarificationQuestion) {
           return {
             type: "clarification",
             thought: parsed.thought,
-            clarificationQuestion: parsed.clarificationQuestion || parsed.question || parsed.message,
+            clarificationQuestion:
+              parsed.clarificationQuestion || parsed.question || parsed.message,
             response: parsed.clarificationQuestion || parsed.question || parsed.message,
           };
         }
@@ -83,7 +96,9 @@ export function parseAgentDecision(response: GenerateResult): AgentDecision {
 
   // 3. Text ReAct Format Parsing (Action: ... Action Input: ...)
   const actionMatch = content.match(/Action:\s*([a-zA-Z0-9_-]+)/i);
-  const actionInputMatch = content.match(/Action Input:\s*({[\s\S]*?}|\[[\s\S]*?\]|"[^"]*"|[^\n]+)/i);
+  const actionInputMatch = content.match(
+    /Action Input:\s*({[\s\S]*?}|\[[\s\S]*?\]|"[^"]*"|[^\n]+)/i
+  );
   const finalAnswerMatch = content.match(/Final Answer:\s*([\s\S]+)/i);
   const clarificationMatch = content.match(/Clarification:\s*([\s\S]+)/i);
 
@@ -96,7 +111,10 @@ export function parseAgentDecision(response: GenerateResult): AgentDecision {
   }
 
   if (finalAnswerMatch && !actionMatch) {
-    const thought = content.split(/Final Answer:/i)[0]?.replace(/Thought:/i, "").trim();
+    const thought = content
+      .split(/Final Answer:/i)[0]
+      ?.replace(/Thought:/i, "")
+      .trim();
     return {
       type: "response",
       thought: thought || undefined,
@@ -117,23 +135,29 @@ export function parseAgentDecision(response: GenerateResult): AgentDecision {
       }
     }
 
-    const thought = content.split(/Action:/i)[0]?.replace(/Thought:/i, "").trim();
+    const thought = content
+      .split(/Action:/i)[0]
+      ?.replace(/Thought:/i, "")
+      .trim();
 
     return {
       type: "tool_call",
       thought: thought || undefined,
-      toolCalls: [{
-        name: toolName,
-        arguments: toolArgs,
-      }],
+      toolCalls: [
+        {
+          name: toolName,
+          arguments: toolArgs,
+        },
+      ],
     };
   }
 
   // 4. Default: Direct Conversational Response
-  const cleanResponse = content
-    .replace(/^Thought:\s*[\s\S]*?(?=(Final Answer:|$))/i, "")
-    .replace(/^Final Answer:\s*/i, "")
-    .trim() || content;
+  const cleanResponse =
+    content
+      .replace(/^Thought:\s*[\s\S]*?(?=(Final Answer:|$))/i, "")
+      .replace(/^Final Answer:\s*/i, "")
+      .trim() || content;
 
   return {
     type: "response",

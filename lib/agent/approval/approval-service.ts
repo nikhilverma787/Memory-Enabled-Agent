@@ -12,7 +12,7 @@ import { logger } from "@/lib/observability/logger";
 export interface CreateActionInput {
   userId: string;
   sessionId?: string | null;
-  actionType: "gmail_send_email" | "delete_memory" | "system_execute";
+  actionType: string;
   payload: PendingActionPayload;
   expiresInHours?: number;
 }
@@ -119,7 +119,9 @@ export class ApprovalService {
 
       // State verification
       if (action.status !== "waiting_for_approval") {
-        throw ApiError.badRequest(`Action cannot be approved because current status is '${action.status}'`);
+        throw ApiError.badRequest(
+          `Action cannot be approved because current status is '${action.status}'`
+        );
       }
 
       // Expiration check
@@ -139,12 +141,21 @@ export class ApprovalService {
           `UPDATE public.pending_actions SET status = 'failed', error_message = 'Content hash mismatch: action payload tampered with', updated_at = now() WHERE id = $1`,
           [actionId]
         );
-        await this.logAuditEvent(actionId, userId, "send_failed", "system", { reason: "tampered", error: "Content hash mismatch" }, client);
+        await this.logAuditEvent(
+          actionId,
+          userId,
+          "send_failed",
+          "system",
+          { reason: "tampered", error: "Content hash mismatch" },
+          client
+        );
         return { action, expired: false, tampered: true };
       }
 
       if (providedHash && providedHash !== action.content_hash) {
-        throw ApiError.badRequest("Approval rejected: Provided confirmation hash does not match action payload");
+        throw ApiError.badRequest(
+          "Approval rejected: Provided confirmation hash does not match action payload"
+        );
       }
 
       // Atomic state transition: WAITING_FOR_APPROVAL -> SENDING
@@ -166,7 +177,9 @@ export class ApprovalService {
     }
 
     if (actionToExecute.tampered) {
-      throw ApiError.badRequest("Approval rejected: Content hash mismatch detected (payload was modified)");
+      throw ApiError.badRequest(
+        "Approval rejected: Content hash mismatch detected (payload was modified)"
+      );
     }
 
     const { action } = actionToExecute;
@@ -186,6 +199,18 @@ export class ApprovalService {
           threadId: sendPayload.threadId,
         });
         executionResult = sendRes;
+      } else if (action.action_type === "gmail_trash_email") {
+        const messageId = String(action.payload.messageId || "");
+        await gmailService.trashMessage(userId, messageId);
+        executionResult = { success: true, messageId, status: "trashed" };
+      } else if (action.action_type === "gmail_archive_email") {
+        const messageId = String(action.payload.messageId || "");
+        await gmailService.modifyMessageLabels(userId, messageId, [], ["INBOX"]);
+        executionResult = { success: true, messageId, status: "archived" };
+      } else if (action.action_type === "gmail_delete_draft") {
+        const draftId = String(action.payload.draftId || "");
+        const success = await gmailService.deleteDraft(userId, draftId);
+        executionResult = { success, draftId, status: "deleted" };
       }
 
       // 3. Success state transition: SENDING -> SENT
@@ -210,7 +235,8 @@ export class ApprovalService {
       logger.error("Failed executing approved action", { actionId, userId, error: errorMsg });
 
       // If uncertain outcome (e.g. timeout or 5xx from Gmail), mark UNKNOWN to prevent duplicate re-sends
-      const isUncertain = errorMsg.includes("timeout") || errorMsg.includes("503") || errorMsg.includes("504");
+      const isUncertain =
+        errorMsg.includes("timeout") || errorMsg.includes("503") || errorMsg.includes("504");
       const nextStatus = isUncertain ? "unknown" : "failed";
 
       await query(
@@ -220,7 +246,10 @@ export class ApprovalService {
         [actionId, nextStatus, errorMsg]
       );
 
-      await this.logAuditEvent(actionId, userId, "send_failed", "system", { error: errorMsg, status: nextStatus });
+      await this.logAuditEvent(actionId, userId, "send_failed", "system", {
+        error: errorMsg,
+        status: nextStatus,
+      });
 
       return { status: nextStatus, error: errorMsg };
     }
@@ -262,6 +291,10 @@ export class ApprovalService {
       );
     } catch (err) {
       logger.warn("Failed recording action audit log event", { actionId, eventType, err });
+      if (dbClient) {
+        // Inside an active transaction, rethrow so the transaction rolls back cleanly rather than staying aborted
+        throw err;
+      }
     }
   }
 }

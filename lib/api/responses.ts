@@ -39,7 +39,8 @@ export function apiError(
   message: string,
   status = 500,
   details?: unknown,
-  requestId?: string
+  requestId?: string,
+  extraHeaders?: Record<string, string>
 ): NextResponse {
   const errorObj: ApiErrorBody["error"] = {
     code,
@@ -54,7 +55,7 @@ export function apiError(
     errorObj.requestId = requestId;
   }
 
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...(extraHeaders || {}) };
   if (requestId) {
     headers["x-request-id"] = requestId;
   }

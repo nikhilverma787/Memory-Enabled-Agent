@@ -1,8 +1,6 @@
 import { AgentStateType, AgentStateUpdate } from "../state";
 
-export async function clarificationNode(
-  state: AgentStateType
-): Promise<AgentStateUpdate> {
+export async function clarificationNode(state: AgentStateType): Promise<AgentStateUpdate> {
   const decision = state.currentDecision;
   const question =
     decision?.clarificationQuestion ||

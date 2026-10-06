@@ -18,7 +18,7 @@ export class ProviderRegistry {
     const mock = new MockLLMProvider({ id: "mock" });
     this.register(mock);
 
-    // Register primary provider
+    // Register primary OpenAI-compatible provider
     const primary = new OpenAICompatibleProvider({
       id: "openai",
       apiKey: env.LLM_API_KEY,
@@ -27,6 +27,16 @@ export class ProviderRegistry {
       timeoutMs: env.LLM_TIMEOUT_MS,
     });
     this.register(primary);
+
+    // Register local Ollama provider (OpenAI-compatible endpoint)
+    const ollama = new OpenAICompatibleProvider({
+      id: "ollama",
+      apiKey: env.LLM_API_KEY || "ollama",
+      baseUrl: env.LLM_BASE_URL || "http://localhost:11434/v1",
+      defaultModel: env.LLM_MODEL || "llama3.1",
+      timeoutMs: env.LLM_TIMEOUT_MS,
+    });
+    this.register(ollama);
 
     // Register fallback provider
     const fallback = new FallbackLLMProvider({

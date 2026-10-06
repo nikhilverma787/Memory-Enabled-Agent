@@ -25,7 +25,10 @@ describe("Multi-Session Context Retrieval with pgvector & User Isolation", () =>
   beforeAll(async () => {
     // Clean test data
     await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userA, userB]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userA, userB]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userA, userB]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userA, userB]);
 
@@ -39,7 +42,10 @@ describe("Multi-Session Context Retrieval with pgvector & User Isolation", () =>
 
   afterAll(async () => {
     await query("DELETE FROM public.conversation_turns WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))", [userA, userB]);
+    await query(
+      "DELETE FROM public.messages WHERE session_id IN (SELECT id FROM public.sessions WHERE user_id IN ($1, $2))",
+      [userA, userB]
+    );
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userA, userB]);
     await query("DELETE FROM public.users WHERE id IN ($1, $2)", [userA, userB]);
     setEmbeddingServiceForTest(null);
@@ -78,7 +84,8 @@ describe("Multi-Session Context Retrieval with pgvector & User Isolation", () =>
       userId: userA,
       sessionId: sessionB,
       clientTurnId: "turn-b-01",
-      message: "What happens when too many database connections are opened? How does connection pooling help?",
+      message:
+        "What happens when too many database connections are opened? How does connection pooling help?",
     });
 
     expect(turnB.assistantMessage.id).toBeDefined();
@@ -95,7 +102,8 @@ describe("Multi-Session Context Retrieval with pgvector & User Isolation", () =>
     const sC = await createSessionForUser(userA, "App Performance Optimization");
     sessionC = sC.id;
 
-    const currentPrompt = "How should I optimize database connection pooling for my Next.js application?";
+    const currentPrompt =
+      "How should I optimize database connection pooling for my Next.js application?";
 
     // Directly test searchCrossSessionTurns scoped to userA, excluding sessionC
     const retrieved = await searchCrossSessionTurns({
@@ -118,7 +126,8 @@ describe("Multi-Session Context Retrieval with pgvector & User Isolation", () =>
   });
 
   it("Step 8b: Context builder constructs structured payload with cross-session turns and exactly-once current turn", async () => {
-    const currentPrompt = "How should I optimize database connection pooling for my Next.js application?";
+    const currentPrompt =
+      "How should I optimize database connection pooling for my Next.js application?";
 
     const contextMessages = await buildConversationContext({
       userId: userA,

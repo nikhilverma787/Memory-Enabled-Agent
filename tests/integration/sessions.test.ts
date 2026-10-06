@@ -18,14 +18,23 @@ describe("Session Data Access Layer", () => {
   beforeAll(async () => {
     // Clean up test data
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.users WHERE id IN ($1, $2) OR email IN ('session_user_a@example.com', 'session_user_b@example.com')", [userA, userB]);
+    await query(
+      "DELETE FROM public.users WHERE id IN ($1, $2) OR email IN ('session_user_a@example.com', 'session_user_b@example.com')",
+      [userA, userB]
+    );
     // Create test user records
-    await query("INSERT INTO public.users (id, email) VALUES ($1, 'session_user_a@example.com'), ($2, 'session_user_b@example.com')", [userA, userB]);
+    await query(
+      "INSERT INTO public.users (id, email) VALUES ($1, 'session_user_a@example.com'), ($2, 'session_user_b@example.com')",
+      [userA, userB]
+    );
   });
 
   afterAll(async () => {
     await query("DELETE FROM public.sessions WHERE user_id IN ($1, $2)", [userA, userB]);
-    await query("DELETE FROM public.users WHERE id IN ($1, $2) OR email IN ('session_user_a@example.com', 'session_user_b@example.com')", [userA, userB]);
+    await query(
+      "DELETE FROM public.users WHERE id IN ($1, $2) OR email IN ('session_user_a@example.com', 'session_user_b@example.com')",
+      [userA, userB]
+    );
     await closeDbPool();
   });
 

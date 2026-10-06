@@ -4,14 +4,21 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12; // Recommended 12 bytes for AES-GCM
 
 /**
- * Derives consistent 32-byte keys from configured and fallback secrets to allow seamless key rotation
+ * Derives 32-byte keys from configured environment secrets (supports rotation via AUTH_SECRET/DEV_AUTH_SECRET fallback for decryption).
+ * Never falls back to a hard-coded source literal.
  */
 function getCandidateKeys(): Buffer[] {
   const candidateSecrets = [
     process.env.ENCRYPTION_SECRET,
+    process.env.AUTH_SECRET,
     process.env.DEV_AUTH_SECRET,
-    "conversation-ai-secure-encryption-key-32b-min",
-  ].filter((s): s is string => Boolean(s && s.length > 0));
+  ].filter((s): s is string => Boolean(s && s.length >= 32));
+
+  if (candidateSecrets.length === 0) {
+    throw new Error(
+      "Encryption secret not configured: set ENCRYPTION_SECRET (or AUTH_SECRET) to at least 32 characters."
+    );
+  }
 
   const unique = Array.from(new Set(candidateSecrets));
   return unique.map((secret) => crypto.createHash("sha256").update(secret).digest());
@@ -72,7 +79,7 @@ export function decryptData(data: EncryptedData): string {
     }
   }
 
-  throw (lastError || new Error("Failed to decrypt data: authentication tag mismatch"));
+  throw lastError || new Error("Failed to decrypt data: authentication tag mismatch");
 }
 
 /**
@@ -102,10 +109,14 @@ function sortKeysRecursively(obj: unknown): unknown {
 /**
  * Generates an HMAC-signed state token for OAuth 2.0 CSRF protection.
  */
-export function generateOAuthState(userId: string, expiresInMs = 600000): string {
+export function generateOAuthState(
+  userId: string,
+  expiresInMs = 600000,
+  explicitNonce?: string
+): string {
   const key = getEncryptionKey();
   const expiresAt = Date.now() + expiresInMs;
-  const nonce = crypto.randomBytes(16).toString("hex");
+  const nonce = explicitNonce || crypto.randomBytes(16).toString("hex");
   const data = `${userId}:${expiresAt}:${nonce}`;
   const hmac = crypto.createHmac("sha256", key).update(data).digest("hex");
   const payload = Buffer.from(JSON.stringify({ data, hmac })).toString("base64url");
@@ -114,26 +125,31 @@ export function generateOAuthState(userId: string, expiresInMs = 600000): string
 
 /**
  * Verifies and decodes an OAuth 2.0 state token.
- * Returns the userId if valid, or null if expired or invalid signature.
+ * Returns { userId, nonce } if valid, or null if expired or invalid signature.
  */
-export function verifyOAuthState(state: string): { userId: string } | null {
+export function verifyOAuthState(state: string): { userId: string; nonce: string } | null {
   try {
     const raw = Buffer.from(state, "base64url").toString("utf8");
     const { data, hmac } = JSON.parse(raw);
+    if (typeof data !== "string" || typeof hmac !== "string") return null;
+
     const key = getEncryptionKey();
     const expectedHmac = crypto.createHmac("sha256", key).update(data).digest("hex");
+    const hmacBuf = Buffer.from(hmac, "utf8");
+    const expectedBuf = Buffer.from(expectedHmac, "utf8");
 
-    if (!crypto.timingSafeEqual(Buffer.from(hmac), Buffer.from(expectedHmac))) {
+    if (hmacBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(hmacBuf, expectedBuf)) {
       return null;
     }
 
-    const [userId, expiresAtStr] = data.split(":");
+    const [userId, expiresAtStr, nonce] = data.split(":");
+    if (!userId || !nonce) return null;
     const expiresAt = parseInt(expiresAtStr, 10);
-    if (Date.now() > expiresAt) {
+    if (!Number.isFinite(expiresAt) || Date.now() > expiresAt) {
       return null; // Expired state
     }
 
-    return { userId };
+    return { userId, nonce };
   } catch {
     return null;
   }
