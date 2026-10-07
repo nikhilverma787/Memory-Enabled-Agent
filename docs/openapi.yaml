@@ -375,7 +375,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Rate limit exceeded (sliding window of 60 turns/minute)
+          description: Rate limit exceeded (Postgres-backed fixed-window limit per route)
           headers:
             X-RateLimit-Limit:
               schema:

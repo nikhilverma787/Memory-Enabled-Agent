@@ -1,5 +1,7 @@
 # Conversation AI — Memory-Enabled Agentic Platform
 
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
 A full-stack Next.js 15 + TypeScript conversational AI platform featuring a LangGraph.js tool-calling agent, cross-session vector + full-text retrieval, persistent long-term user memories, a Postgres-backed job worker, a Streamable HTTP MCP endpoint, and a human-in-the-loop approval flow for sensitive Gmail actions.
 
 ---

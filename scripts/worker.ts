@@ -3,9 +3,10 @@ dotenv.config({ path: ".env.local" });
 dotenv.config();
 
 import { backgroundWorker } from "@/lib/jobs/worker";
-import { closeDbPool } from "@/lib/db/client";
+import { closeDbPool, query } from "@/lib/db/client";
 import { logger } from "@/lib/observability/logger";
 import { verifyEmbeddingDimensionsMatchSchema } from "@/lib/retrieval/embeddings";
+import { PostgresCheckpointSaver } from "@/lib/agent/graph/checkpoint";
 
 const POLL_INTERVAL_MS = parseInt(process.env.WORKER_POLL_INTERVAL_MS || "2000", 10);
 const BATCH_SIZE = parseInt(process.env.WORKER_BATCH_SIZE || "10", 10);
@@ -20,6 +21,10 @@ async function main(): Promise<void> {
 
   await verifyEmbeddingDimensionsMatchSchema();
 
+  const checkpointSaver = new PostgresCheckpointSaver();
+  let lastPruneAt = 0;
+  const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+
   const handleShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -33,6 +38,18 @@ async function main(): Promise<void> {
 
   while (!shuttingDown) {
     try {
+      const now = Date.now();
+      if (now - lastPruneAt >= PRUNE_INTERVAL_MS) {
+        lastPruneAt = now;
+        const prunedCheckpoints = await checkpointSaver.pruneExpiredCheckpoints(7);
+        await query(`DELETE FROM public.oauth_states WHERE expires_at < now()`);
+        await query(`DELETE FROM public.revoked_tokens WHERE expires_at < now()`);
+        await query(`DELETE FROM public.rate_limit_buckets WHERE reset_at < now() - interval '1 hour'`);
+        if (prunedCheckpoints > 0) {
+          logger.info("Pruned expired LangGraph checkpoints", { prunedCheckpoints });
+        }
+      }
+
       const result = await backgroundWorker.processPendingJobs(BATCH_SIZE);
       if (result.processed > 0) {
         logger.info("Worker processed batch", { ...result });

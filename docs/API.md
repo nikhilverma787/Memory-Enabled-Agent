@@ -25,6 +25,11 @@ All auth mutation routes are rate-limited (`5 requests/min`).
 - `GET /api/v1/auth/me`: Returns `{ user }`.
 - `POST /api/v1/auth/reset-password`: Body `{ email }`. Constant response to avoid account enumeration.
 
+### Token & Secret Rotation
+
+- **Session JWT secret (`AUTH_SECRET`)**: Signed with HS256 (7-day TTL + unique `jti`). Rotating `AUTH_SECRET` immediately invalidates all outstanding session cookies/tokens; for individual session revocation, call `POST /api/v1/auth/logout` (records `jti` in `public.revoked_tokens`).
+- **Gmail encryption key (`ENCRYPTION_SECRET`)**: Re-encrypt active rows in `public.user_integrations` when rotating the AES-256-GCM key, or have users re-authorize via `GET /api/v1/integrations/gmail/connect`.
+
 ---
 
 ## Sessions & Chat
