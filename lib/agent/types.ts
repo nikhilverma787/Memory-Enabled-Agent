@@ -1,4 +1,5 @@
 import { TokenUsage } from "@/lib/llm/types";
+import type { AgentTraceSummary } from "@/lib/observability/tracer";
 import { z } from "zod";
 
 export interface ToolExecutionContext {
@@ -106,5 +107,6 @@ export interface AgentExecutionResult {
   latencyMs: number;
   provider?: string;
   model?: string;
+  trace?: AgentTraceSummary;
   state?: AgentExecutionState;
 }

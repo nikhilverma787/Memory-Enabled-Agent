@@ -6,6 +6,7 @@ import { getLLMRouter, LLMRouter } from "@/lib/llm/router";
 import { ProviderError } from "@/lib/llm/errors";
 import { ChatMessage, TokenUsage } from "@/lib/llm/types";
 import { logger } from "@/lib/observability/logger";
+import { TraceCollector } from "@/lib/observability/tracer";
 import { buildAgentGraph } from "./graph/builder";
 import { BaseCheckpointSaver } from "@langchain/langgraph";
 
@@ -115,6 +116,7 @@ export class AgentRuntime {
       startTime: start,
     };
 
+    const tracer = new TraceCollector();
     let finalState: Record<string, unknown> = {};
     try {
       if (input.onEvent) {
@@ -130,12 +132,22 @@ export class AgentRuntime {
           [];
         const mergedCompletedActions: string[] = [];
         const mergedUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+        let lastChunkTime = Date.now();
 
         for await (const chunk of stream) {
           for (const [nodeName, update] of Object.entries(
             chunk as Record<string, Record<string, unknown>>
           )) {
             if (!update || typeof update !== "object") continue;
+
+            const chunkNow = Date.now();
+            tracer.recordSpan(`langgraph.node.${nodeName}`, lastChunkTime, chunkNow, "ok", {
+              step:
+                typeof update.currentStep === "number" ? update.currentStep : mergedSteps.length,
+              ...(typeof update.lastProvider === "string" ? { provider: update.lastProvider } : {}),
+              ...(typeof update.lastModel === "string" ? { model: update.lastModel } : {}),
+            });
+            lastChunkTime = chunkNow;
 
             if (Array.isArray(update.steps)) {
               mergedSteps.push(...(update.steps as AgentStep[]));
@@ -205,7 +217,11 @@ export class AgentRuntime {
         finalState.completedActions = mergedCompletedActions;
         finalState.usage = mergedUsage;
       } else {
-        finalState = (await graph.invoke(initialState, graphConfig)) as Record<string, unknown>;
+        finalState = (await tracer.traceAsync(
+          "langgraph.invoke",
+          () => graph.invoke(initialState, graphConfig) as Promise<Record<string, unknown>>,
+          { sessionId }
+        )) as Record<string, unknown>;
       }
     } catch (err: unknown) {
       if (err instanceof ProviderError) {
@@ -251,6 +267,15 @@ export class AgentRuntime {
       status: (finalState.status as AgentExecutionState["status"]) || "completed",
     };
 
+    const resolvedUsage = (finalState.usage as TokenUsage) || {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    };
+    const resolvedProvider = (finalState.lastProvider as string | null) || undefined;
+    const resolvedModel = (finalState.lastModel as string | null) || undefined;
+    const trace = tracer.finalize(resolvedModel, resolvedUsage);
+
     return {
       content: (finalState.finalResponse as string | null) || "Completed turn.",
       steps: executionState.steps,
@@ -264,14 +289,11 @@ export class AgentRuntime {
             : finalState.status === "max_steps"
               ? "max_steps"
               : "stop"),
-      usage: (finalState.usage as TokenUsage) || {
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-      },
+      usage: resolvedUsage,
       latencyMs,
-      provider: (finalState.lastProvider as string | null) || undefined,
-      model: (finalState.lastModel as string | null) || undefined,
+      provider: resolvedProvider,
+      model: resolvedModel,
+      trace,
       state: executionState,
     };
   }

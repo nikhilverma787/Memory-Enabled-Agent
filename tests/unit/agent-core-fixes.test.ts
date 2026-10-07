@@ -13,6 +13,7 @@ import { ChatMessage } from "@/lib/llm/types";
 import { extractDurableFacts } from "@/lib/agent/memory-extractor";
 import { compactMessagesForModelBudget, enforceTokenBudget } from "@/lib/chat/token-budget";
 import { ApiError } from "@/lib/api/api-error";
+import { estimateTokenCostUsd } from "@/lib/observability/tracer";
 
 describe("Agent Core Loop & AI Engineering Regression Tests", () => {
   it("C-1: does NOT duplicate context messages in understand_objective", async () => {
@@ -208,16 +209,25 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     const executor = new ToolExecutor({ registry: toolReg });
 
     const runtime = new AgentRuntime(toolReg, executor, router);
+    const events: string[] = [];
     const res = await runtime.run({
       userId: "",
       sessionId: "sess-m7",
       message: "What is 6*7?",
       contextMessages: [{ role: "user", content: "What is 6*7?" }],
+      onEvent: (ev) => events.push(ev.type),
     });
 
     expect(res.content).toBe("42");
     expect(res.provider).toBe("native-provider");
     expect(res.model).toBe("gpt-4o-test");
+    expect(res.trace?.traceId).toMatch(/^[a-f0-9]{32}$/);
+    expect(res.trace?.spans.some((s) => s.name === "langgraph.node.agent_decision")).toBe(true);
+    expect(res.trace?.spans.some((s) => s.name === "langgraph.node.invoke_tools")).toBe(true);
+    expect(events).toContain("tool");
+    expect(
+      estimateTokenCostUsd("gpt-4o-mini", { inputTokens: 1000, outputTokens: 500 })
+    ).toBeCloseTo(0.00045, 6);
 
     const assistantToolCallMsg = secondCallMessages.find(
       (m) => m.role === "assistant" && m.tool_calls

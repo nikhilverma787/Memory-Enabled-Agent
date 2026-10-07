@@ -32,13 +32,27 @@ export interface OAuthTokenExchangeResult {
   email: string;
 }
 
+export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  return { codeVerifier, codeChallenge };
+}
+
 export interface OAuthTokenExchanger {
-  exchangeCode(code: string, redirectUri: string): Promise<OAuthTokenExchangeResult>;
+  exchangeCode(
+    code: string,
+    redirectUri: string,
+    codeVerifier?: string
+  ): Promise<OAuthTokenExchangeResult>;
   refreshToken?(refreshToken: string): Promise<{ accessToken: string; expiresInSeconds: number }>;
 }
 
 const defaultGoogleTokenExchanger: OAuthTokenExchanger = {
-  async exchangeCode(code: string, redirectUri: string): Promise<OAuthTokenExchangeResult> {
+  async exchangeCode(
+    code: string,
+    redirectUri: string,
+    codeVerifier?: string
+  ): Promise<OAuthTokenExchangeResult> {
     const env = getEnv();
     const clientId = env.GOOGLE_CLIENT_ID;
     const clientSecret = env.GOOGLE_CLIENT_SECRET;
@@ -49,16 +63,21 @@ const defaultGoogleTokenExchanger: OAuthTokenExchanger = {
       );
     }
 
+    const bodyParams: Record<string, string> = {
+      code,
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    };
+    if (codeVerifier) {
+      bodyParams.code_verifier = codeVerifier;
+    }
+
     const tokenRes = await fetch(GOOGLE_TOKEN_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code,
-        client_id: clientId,
-        client_secret: clientSecret,
-        redirect_uri: redirectUri,
-        grant_type: "authorization_code",
-      }).toString(),
+      body: new URLSearchParams(bodyParams).toString(),
     });
 
     if (!tokenRes.ok) {
@@ -137,11 +156,12 @@ export class GmailOAuthService {
       env.GOOGLE_REDIRECT_URI || "http://localhost:3000/api/v1/integrations/gmail/callback";
     const nonce = crypto.randomBytes(16).toString("hex");
     const state = generateOAuthState(userId, 600000, nonce);
+    const { codeVerifier, codeChallenge } = generatePkcePair();
 
     await query(
-      `INSERT INTO public.oauth_states (nonce, user_id, expires_at)
-       VALUES ($1, $2, now() + interval '10 minutes')`,
-      [nonce, userId]
+      `INSERT INTO public.oauth_states (nonce, user_id, code_verifier, expires_at)
+       VALUES ($1, $2, $3, now() + interval '10 minutes')`,
+      [nonce, userId, codeVerifier]
     );
 
     const params = new URLSearchParams({
@@ -152,6 +172,8 @@ export class GmailOAuthService {
       access_type: "offline",
       prompt: "consent",
       state,
+      code_challenge: codeChallenge,
+      code_challenge_method: "S256",
     });
 
     return {
@@ -183,11 +205,11 @@ export class GmailOAuthService {
       throw ApiError.forbidden("OAuth browser session nonce mismatch");
     }
 
-    // Consume single-use nonce atomically
-    const consumed = await query(
+    // Consume single-use nonce + PKCE verifier atomically
+    const consumed = await query<{ code_verifier: string | null }>(
       `DELETE FROM public.oauth_states
        WHERE nonce = $1 AND user_id = $2 AND expires_at > now()
-       RETURNING 1`,
+       RETURNING code_verifier`,
       [nonce, userId]
     );
 
@@ -195,8 +217,13 @@ export class GmailOAuthService {
       throw ApiError.forbidden("OAuth state nonce is invalid, expired, or has already been used");
     }
 
+    const codeVerifier = consumed.rows[0]?.code_verifier || undefined;
     const env = getEnv();
-    const exchanged = await this.tokenExchanger.exchangeCode(code, env.GOOGLE_REDIRECT_URI);
+    const exchanged = await this.tokenExchanger.exchangeCode(
+      code,
+      env.GOOGLE_REDIRECT_URI,
+      codeVerifier
+    );
 
     await this.saveUserTokens(
       userId,

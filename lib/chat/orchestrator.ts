@@ -36,7 +36,7 @@ export interface ChatTurnOutput {
     model: string | null;
     createdAt: string;
   };
-  usage: TokenUsage & { latencyMs: number };
+  usage: TokenUsage & { latencyMs: number; estimatedCostUsd?: number };
   diagnostics?: ContextDiagnostics;
   agent?: {
     steps: AgentStep[];
@@ -161,6 +161,9 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     inputTokens: agentResult.usage.inputTokens,
     outputTokens: agentResult.usage.outputTokens,
     totalTokens: agentResult.usage.totalTokens,
+    estimatedCostUsd: agentResult.trace?.estimatedCostUsd ?? 0,
+    traceId: agentResult.trace?.traceId,
+    spanCount: agentResult.trace?.spans.length ?? 0,
     latencyMs: agentResult.latencyMs,
     finishReason: agentResult.finishReason,
     agentSteps: agentResult.steps,
@@ -241,6 +244,7 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     usage: {
       ...agentResult.usage,
       latencyMs: agentResult.latencyMs,
+      estimatedCostUsd: agentResult.trace?.estimatedCostUsd ?? 0,
     },
     diagnostics: contextMessages.diagnostics,
     agent: {

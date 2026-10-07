@@ -24,7 +24,7 @@ A full-stack Next.js 15 + TypeScript conversational AI platform featuring a Lang
 
 ### Option A: Single-Command Docker Stack (Recommended)
 
-Start PostgreSQL (`pgvector`), run all 11 migrations, and boot the backend (`:3000`), frontend (`:3001`), and background worker in one command:
+Start PostgreSQL (`pgvector`), run all 12 migrations, and boot the backend (`:3000`), frontend (`:3001`), and background worker in one command:
 
 ```bash
 docker compose up --build
@@ -80,7 +80,7 @@ LLM_MODEL=gpt-4o-mini
 # LLM_MODEL=llama3.1
 ```
 
-### 3. Install dependencies and apply all 11 migrations
+### 3. Install dependencies and apply all 12 migrations
 
 ```bash
 npm install

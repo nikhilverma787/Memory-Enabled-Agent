@@ -1,8 +1,9 @@
+import crypto from "crypto";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { ToolRegistry } from "@/lib/agent/tools/registry";
 import { ToolExecutor } from "@/lib/agent/tools/executor";
 import { McpServer } from "@/lib/modules/mcp/mcp-server";
-import { GmailOAuthService } from "@/lib/integrations/gmail/gmail-oauth";
+import { GmailOAuthService, generatePkcePair } from "@/lib/integrations/gmail/gmail-oauth";
 import {
   generateOAuthState,
   verifyOAuthState,
@@ -161,5 +162,12 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     );
     expect(res.status).toBe("rejected");
     expect(res.error).toContain("Argument validation failed");
+  });
+
+  it("RFC 7636 PKCE: generatePkcePair produces valid S256 code_challenge matching code_verifier", () => {
+    const { codeVerifier, codeChallenge } = generatePkcePair();
+    expect(codeVerifier.length).toBeGreaterThanOrEqual(43);
+    const expectedChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+    expect(codeChallenge).toBe(expectedChallenge);
   });
 });
