@@ -6,6 +6,14 @@ A full-stack Next.js 15 + TypeScript conversational AI platform featuring a Lang
 
 ---
 
+## Live Demo Walkthrough
+
+![Conversation AI Walkthrough](docs/demo.gif)
+
+> Full high-resolution recording: [docs/demo.mp4](docs/demo.mp4) (signup, SSE streaming, LangGraph tool execution, cross-session memory recall, and memory settings UI).
+
+---
+
 ## Key Capabilities
 
 - **LangGraph.js Agent Runtime (`lib/agent/runtime.ts`)**: Typed `StateGraph` (`understand_objective → agent_decision ⇄ invoke_tools → complete_task`) with native `tool_calls` + `role: "tool"` formatting, JSON/ReAct fallback parsing, non-adjacent loop detection, step/tool/timeout limits, and SSE progress streaming (`/api/v1/chat/stream`).
