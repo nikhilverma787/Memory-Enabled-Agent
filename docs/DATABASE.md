@@ -1,6 +1,6 @@
 # Database Schema & Migrations
 
-The platform uses PostgreSQL 16 with `pgvector`, managed via **11 sequential, idempotent SQL migrations** in `supabase/migrations/`.
+The platform uses PostgreSQL 16 with `pgvector`, managed via **12 sequential, idempotent SQL migrations** in `supabase/migrations/`.
 
 ## Migrations Overview
 
@@ -17,6 +17,7 @@ The platform uses PostgreSQL 16 with `pgvector`, managed via **11 sequential, id
 | `009_gmail_integration_and_approvals.sql` | OAuth tokens & HITL approvals | `public.user_integrations`, `public.pending_actions`, `public.action_audit_log` |
 | `010_background_jobs_hardening.sql` | Worker leases & idempotency | `idempotency_key`, `locked_at`, `locked_by`, stale recovery index |
 | `011_security_and_oauth_states.sql` | OAuth CSRF, JWT revocation, rate limits | `public.oauth_states`, `public.revoked_tokens`, `public.rate_limit_buckets`, nullable `encrypted_refresh_token` |
+| `012_oauth_pkce.sql` | RFC 7636 PKCE (`S256`) | Nullable `code_verifier` column on `public.oauth_states` |
 
 ## Running Migrations
 

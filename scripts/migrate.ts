@@ -5,6 +5,11 @@ import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
+// CLI migration script does not issue web sessions; allow running with only DATABASE_URL configured
+if (!process.env.AUTH_SECRET && !process.env.DEV_AUTH_SECRET) {
+  process.env.AUTH_SECRET = "cli-migrate-ephemeral-auth-secret-32b";
+}
+
 import { query, closeDbPool } from "../lib/db/client";
 
 async function waitForDatabase(maxAttempts = 10, delayMs = 2000) {
