@@ -124,6 +124,19 @@ npm run dev
 
 ---
 
+## Live Evaluation Results (`npm run eval`)
+
+Measured against live `gemini-embedding-001` (retrieval corpus: 5 technical documents / 5 semantic queries) and `gemini-3.5-flash-lite` (agent tool-choice suite: 4 prompts across math, cross-session history, long-term memory, and direct greeting):
+
+| Suite | Metric | Measured Result | Notes |
+|---|---|---|---|
+| Live Retrieval | `Recall@1` | `100.0%` | 5 / 5 top-1 exact matches via `OpenAIEmbeddingProvider` |
+| Live Retrieval | `Recall@3` | `100.0%` | 5 / 5 within top 3 |
+| Live Retrieval | `MRR` | `1.000` | Mean Reciprocal Rank across 5 queries |
+| Agent Tool-Choice | Accuracy | `75.0%` (3 / 4) | `calculate`, `search_conversation_history`, and direct greeting matched; `"What preferences have I stored in long-term memory?"` selected `manage_memory` (`action: "list"`) instead of `retrieve_memories` |
+
+---
+
 ## Documentation
 
 - [Architecture Overview](docs/ARCHITECTURE.md)

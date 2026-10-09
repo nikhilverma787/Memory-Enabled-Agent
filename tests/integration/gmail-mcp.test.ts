@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { query } from "@/lib/db/client";
 import {
@@ -14,8 +15,8 @@ import { getToolExecutor } from "@/lib/agent/tools/executor";
 import { signDevToken } from "@/lib/auth/require-user";
 
 describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
-  const userA = "11110000-0000-0000-0000-000000000001";
-  const userB = "11110000-0000-0000-0000-000000000002";
+  const userA = randomUUID();
+  const userB = randomUUID();
   const userAToken = signDevToken({ id: userA, email: "usera-gmail-test@example.com" });
 
   beforeAll(async () => {

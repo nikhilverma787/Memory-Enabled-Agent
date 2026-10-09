@@ -1,4 +1,7 @@
-import { useState, useEffect, type FC, type ReactNode } from "react";
+import { useState, useEffect, isValidElement, type FC, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeSanitize from "rehype-sanitize";
 import {
   Sparkles,
   AlertCircle,
@@ -178,10 +181,162 @@ export interface MessageItemProps {
   onRetry?: (messageContent: string) => void;
 }
 
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return "";
+}
+
+const MarkdownCodeBlock: FC<{ language: string; code: string }> = ({ language, code }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    if (navigator?.clipboard) {
+      navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  return (
+    <div className="my-3 rounded-xl bg-black border border-white/10 overflow-hidden shadow-sm">
+      <div className="bg-[#2f2f2f] px-4 py-1.5 flex items-center justify-between text-xs text-zinc-300 font-mono border-b border-white/5">
+        <span>{language || "code"}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="flex items-center gap-1.5 text-zinc-400 hover:text-white transition-colors"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="text-[11px] text-emerald-400">Copied!</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span className="text-[11px]">Copy code</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="p-4 text-xs font-mono text-zinc-100 overflow-x-auto whitespace-pre leading-relaxed">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+};
+
+const markdownComponents: Components = {
+  pre: ({ children }) => {
+    const codeChild = Array.isArray(children) ? children[0] : children;
+    if (isValidElement<{ className?: string; children?: ReactNode }>(codeChild)) {
+      const langMatch = codeChild.props.className?.match(/language-([a-zA-Z0-9_-]+)/);
+      const language = langMatch ? langMatch[1] : "";
+      const rawCode = extractNodeText(codeChild.props.children).replace(/\n$/, "");
+      return <MarkdownCodeBlock language={language} code={rawCode} />;
+    }
+    return <MarkdownCodeBlock language="" code={extractNodeText(children).replace(/\n$/, "")} />;
+  },
+  code: ({ className, children, ...props }) => {
+    if (className?.startsWith("language-")) {
+      return (
+        <code className={className} {...props}>
+          {children}
+        </code>
+      );
+    }
+    return (
+      <code
+        className="px-1.5 py-0.5 mx-0.5 rounded bg-white/10 font-mono text-[12px] text-emerald-300 border border-white/5"
+        {...props}
+      >
+        {children}
+      </code>
+    );
+  },
+  a: ({ href, children }) =>
+    href ? (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2"
+      >
+        {children}
+      </a>
+    ) : (
+      <span className="text-zinc-300">{children}</span>
+    ),
+  table: ({ children }) => (
+    <div className="my-3.5 overflow-x-auto rounded-xl border border-white/10 bg-[#171717]/60 shadow-sm">
+      <table className="w-full text-left text-xs border-collapse">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead className="bg-white/[0.04] border-b border-white/10">{children}</thead>
+  ),
+  tbody: ({ children }) => <tbody className="divide-y divide-white/5">{children}</tbody>,
+  tr: ({ children }) => <tr className="hover:bg-white/[0.02] transition-colors">{children}</tr>,
+  th: ({ children }) => (
+    <th className="px-3.5 py-2.5 font-semibold text-white tracking-wide border-r border-white/5 last:border-r-0">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="px-3.5 py-2.5 text-zinc-300 align-top leading-relaxed border-r border-white/5 last:border-r-0">
+      {children}
+    </td>
+  ),
+  h1: ({ children }) => (
+    <h1 className="text-xl font-bold text-white mt-6 mb-2.5 tracking-tight">{children}</h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="text-lg font-bold text-white mt-5 mb-2 tracking-tight">{children}</h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="text-base font-semibold text-emerald-300 mt-4 mb-1.5 tracking-tight">
+      {children}
+    </h3>
+  ),
+  hr: () => <hr className="my-4 border-white/10" />,
+  blockquote: ({ children }) => (
+    <blockquote className="border-l-2 border-emerald-500/70 pl-3.5 my-2.5 italic text-zinc-300 bg-white/[0.02] py-1 rounded-r-lg text-sm">
+      {children}
+    </blockquote>
+  ),
+  ul: ({ children }) => (
+    <ul className="list-disc pl-5 space-y-1.5 my-2.5 text-sm text-zinc-200 marker:text-emerald-400">
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="list-decimal pl-5 space-y-1.5 my-2.5 text-sm text-zinc-200 marker:text-emerald-400 marker:font-mono marker:text-xs">
+      {children}
+    </ol>
+  ),
+  li: ({ children }) => <li className="leading-relaxed pl-1">{children}</li>,
+  p: ({ children }) => <p className="my-2 leading-7 text-zinc-200 text-sm">{children}</p>,
+  strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
+  em: ({ children }) => <em className="italic text-zinc-300">{children}</em>,
+};
+
+const SafeMarkdown: FC<{ content: string }> = ({ content }) => (
+  <ReactMarkdown
+    remarkPlugins={[remarkGfm]}
+    rehypePlugins={[rehypeSanitize]}
+    components={markdownComponents}
+  >
+    {content}
+  </ReactMarkdown>
+);
+
 export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
   const isUser = message.role === "user";
   const isFailed = message.status === "failed";
-  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [showSteps, setShowSteps] = useState(false);
 
   const metadata = (message.api_metadata || {}) as Record<string, unknown>;
@@ -198,328 +353,11 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
     }>;
   }>;
 
-  const handleCopy = (code: string, index: number) => {
-    if (navigator?.clipboard) {
-      navigator.clipboard.writeText(code);
-      setCopiedIndex(index);
-      setTimeout(() => setCopiedIndex(null), 2000);
-    }
-  };
-
-  // Parse inline styles: bold (**text**), italic (*text*), inline code (`code`), links ([text](url))
-  const renderInline = (text: string): ReactNode => {
-    if (!text) return "";
-    const parts = text.split(/(\*\*[\s\S]*?\*\*|`[\s\S]*?`|\[.*?\]\(.*?\)|\*[\s\S]*?\*)/g);
-
-    return parts.map((part, i) => {
-      if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
-        return (
-          <strong key={i} className="font-semibold text-white">
-            {part.slice(2, -2)}
-          </strong>
-        );
-      }
-      if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-        return (
-          <code
-            key={i}
-            className="px-1.5 py-0.5 mx-0.5 rounded bg-white/10 font-mono text-[12px] text-emerald-300 border border-white/5"
-          >
-            {part.slice(1, -1)}
-          </code>
-        );
-      }
-      if (part.startsWith("[") && part.includes("](") && part.endsWith(")")) {
-        const match = part.match(/^\[(.*?)\]\((.*?)\)$/);
-        if (match) {
-          return (
-            <a
-              key={i}
-              href={match[2]}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2"
-            >
-              {match[1]}
-            </a>
-          );
-        }
-      }
-      if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
-        return (
-          <em key={i} className="italic text-zinc-300">
-            {part.slice(1, -1)}
-          </em>
-        );
-      }
-      return part;
-    });
-  };
-
-  // Safe markdown block formatter (Code blocks, Tables, Headings, Lists, Quotes)
-  const renderFormattedContent = (content: string): ReactNode => {
-    // 1. Separate code blocks from regular markdown
-    const segments = content.split(/(```[\s\S]*?```)/g);
-
-    return segments.map((segment, segIdx) => {
-      if (segment.startsWith("```") && segment.endsWith("```")) {
-        const lines = segment.slice(3, -3).trim().split("\n");
-        const language = lines[0].match(/^[a-zA-Z0-9_-]+$/) ? lines[0] : "";
-        const code = language ? lines.slice(1).join("\n") : lines.join("\n");
-
-        return (
-          <div
-            key={segIdx}
-            className="my-3 rounded-xl bg-black border border-white/10 overflow-hidden shadow-sm"
-          >
-            <div className="bg-[#2f2f2f] px-4 py-1.5 flex items-center justify-between text-xs text-zinc-300 font-mono border-b border-white/5">
-              <span>{language || "code"}</span>
-              <button
-                onClick={() => handleCopy(code, segIdx)}
-                className="flex items-center gap-1.5 text-zinc-400 hover:text-white transition-colors"
-              >
-                {copiedIndex === segIdx ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span className="text-[11px] text-emerald-400">Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span className="text-[11px]">Copy code</span>
-                  </>
-                )}
-              </button>
-            </div>
-            <pre className="p-4 text-xs font-mono text-zinc-100 overflow-x-auto whitespace-pre leading-relaxed">
-              <code>{code}</code>
-            </pre>
-          </div>
-        );
-      }
-
-      // 2. Parse block elements (tables, headings, lists, quotes, paragraphs)
-      const lines = segment.split(/\r?\n/);
-      const blocks: ReactNode[] = [];
-      let i = 0;
-
-      while (i < lines.length) {
-        const line = lines[i];
-        const trimmed = line.trim();
-
-        if (!trimmed) {
-          i++;
-          continue;
-        }
-
-        // Table detection (| col1 | col2 | ... and separator | --- |)
-        if (
-          trimmed.startsWith("|") &&
-          trimmed.endsWith("|") &&
-          i + 1 < lines.length &&
-          lines[i + 1].trim().startsWith("|") &&
-          lines[i + 1].includes("---")
-        ) {
-          const tableLines: string[] = [];
-          while (
-            i < lines.length &&
-            lines[i].trim().startsWith("|") &&
-            lines[i].trim().endsWith("|")
-          ) {
-            tableLines.push(lines[i].trim());
-            i++;
-          }
-          const parseRow = (r: string) =>
-            r
-              .split("|")
-              .slice(1, -1)
-              .map((c) => c.trim());
-          const header = parseRow(tableLines[0]);
-          const rows = tableLines.slice(2).map(parseRow);
-
-          blocks.push(
-            <div
-              key={`table-${i}`}
-              className="my-3.5 overflow-x-auto rounded-xl border border-white/10 bg-[#171717]/60 shadow-sm"
-            >
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="bg-white/[0.04] border-b border-white/10">
-                    {header.map((col, idx) => (
-                      <th
-                        key={idx}
-                        className="px-3.5 py-2.5 font-semibold text-white tracking-wide border-r border-white/5 last:border-r-0"
-                      >
-                        {renderInline(col)}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {rows.map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-white/[0.02] transition-colors">
-                      {row.map((cell, cIdx) => (
-                        <td
-                          key={cIdx}
-                          className="px-3.5 py-2.5 text-zinc-300 align-top leading-relaxed border-r border-white/5 last:border-r-0"
-                        >
-                          {renderInline(cell)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-          continue;
-        }
-
-        // Headings (#, ##, ###)
-        if (trimmed.startsWith("### ")) {
-          blocks.push(
-            <h3
-              key={`h3-${i}`}
-              className="text-base font-semibold text-emerald-300 mt-4 mb-1.5 tracking-tight"
-            >
-              {renderInline(trimmed.slice(4))}
-            </h3>
-          );
-          i++;
-          continue;
-        }
-        if (trimmed.startsWith("## ")) {
-          blocks.push(
-            <h2 key={`h2-${i}`} className="text-lg font-bold text-white mt-5 mb-2 tracking-tight">
-              {renderInline(trimmed.slice(3))}
-            </h2>
-          );
-          i++;
-          continue;
-        }
-        if (trimmed.startsWith("# ")) {
-          blocks.push(
-            <h1 key={`h1-${i}`} className="text-xl font-bold text-white mt-6 mb-2.5 tracking-tight">
-              {renderInline(trimmed.slice(2))}
-            </h1>
-          );
-          i++;
-          continue;
-        }
-
-        // Horizontal Rule
-        if (trimmed === "---" || trimmed === "***") {
-          blocks.push(<hr key={`hr-${i}`} className="my-4 border-white/10" />);
-          i++;
-          continue;
-        }
-
-        // Blockquote (> )
-        if (trimmed.startsWith("> ")) {
-          const quoteLines: string[] = [];
-          while (i < lines.length && lines[i].trim().startsWith(">")) {
-            quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
-            i++;
-          }
-          blocks.push(
-            <blockquote
-              key={`quote-${i}`}
-              className="border-l-2 border-emerald-500/70 pl-3.5 my-2.5 italic text-zinc-300 bg-white/[0.02] py-1 rounded-r-lg text-sm"
-            >
-              {renderInline(quoteLines.join(" "))}
-            </blockquote>
-          );
-          continue;
-        }
-
-        // Unordered List (* or -)
-        if (trimmed.match(/^(\*|-)\s+/)) {
-          const items: string[] = [];
-          while (
-            i < lines.length &&
-            (lines[i].trim().match(/^(\*|-)\s+/) || (lines[i].startsWith("  ") && items.length > 0))
-          ) {
-            if (lines[i].trim().match(/^(\*|-)\s+/)) {
-              items.push(lines[i].trim().replace(/^(\*|-)\s+/, ""));
-            } else if (items.length > 0) {
-              items[items.length - 1] += " " + lines[i].trim();
-            }
-            i++;
-          }
-          blocks.push(
-            <ul key={`ul-${i}`} className="space-y-1.5 my-2.5 pl-1 text-sm">
-              {items.map((item, idx) => (
-                <li key={idx} className="flex items-start gap-2.5 text-zinc-200">
-                  <span className="text-emerald-400 mt-1.5 text-[8px] select-none shrink-0">●</span>
-                  <span className="flex-1 leading-relaxed">{renderInline(item)}</span>
-                </li>
-              ))}
-            </ul>
-          );
-          continue;
-        }
-
-        // Ordered List (1. 2. )
-        if (trimmed.match(/^\d+\.\s+/)) {
-          const items: { num: string; text: string }[] = [];
-          while (
-            i < lines.length &&
-            (lines[i].trim().match(/^\d+\.\s+/) || (lines[i].startsWith("  ") && items.length > 0))
-          ) {
-            if (lines[i].trim().match(/^\d+\.\s+/)) {
-              const m = lines[i].trim().match(/^(\d+)\.\s+(.*)/);
-              if (m) items.push({ num: m[1], text: m[2] });
-            } else if (items.length > 0) {
-              items[items.length - 1].text += " " + lines[i].trim();
-            }
-            i++;
-          }
-          blocks.push(
-            <ol key={`ol-${i}`} className="space-y-1.5 my-2.5 pl-1 text-sm">
-              {items.map((item, idx) => (
-                <li key={idx} className="flex items-start gap-2.5 text-zinc-200">
-                  <span className="text-emerald-400 font-mono text-xs mt-0.5 select-none shrink-0">
-                    {item.num}.
-                  </span>
-                  <span className="flex-1 leading-relaxed">{renderInline(item.text)}</span>
-                </li>
-              ))}
-            </ol>
-          );
-          continue;
-        }
-
-        // Regular Paragraph
-        const pLines: string[] = [line];
-        i++;
-        while (
-          i < lines.length &&
-          lines[i].trim() &&
-          !lines[i].trim().startsWith("|") &&
-          !lines[i].trim().startsWith("#") &&
-          !lines[i].trim().match(/^(\*|-|\d+\.)\s+/) &&
-          !lines[i].trim().startsWith("> ") &&
-          lines[i].trim() !== "---"
-        ) {
-          pLines.push(lines[i]);
-          i++;
-        }
-        blocks.push(
-          <p key={`p-${i}`} className="my-2 leading-7 text-zinc-200 text-sm">
-            {renderInline(pLines.join(" "))}
-          </p>
-        );
-      }
-
-      return <div key={segIdx}>{blocks}</div>;
-    });
-  };
-
   if (isUser) {
     return (
       <div className="flex justify-end mb-4 px-4">
         <div className="bg-[#2f2f2f] text-white rounded-[24px] px-5 py-3 max-w-[85%] md:max-w-[70%] text-sm leading-relaxed shadow-sm">
-          {renderFormattedContent(message.content)}
+          <SafeMarkdown content={message.content} />
         </div>
       </div>
     );
@@ -607,7 +445,7 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
         )}
 
         <div className="text-[#ececec] leading-7 break-words">
-          {renderFormattedContent(message.content)}
+          <SafeMarkdown content={message.content} />
         </div>
 
         {/* Interactive Human-in-the-Loop Action Approval Cards */}

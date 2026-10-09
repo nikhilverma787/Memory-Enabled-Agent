@@ -272,7 +272,12 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     const msgs: ChatMessage[] = [
       { role: "system", content: "System" },
       { role: "user", content: "Search mail" },
-      { role: "tool", tool_call_id: "1", name: "gmail_search_emails", content: "X".repeat(4000) },
+      {
+        role: "tool",
+        tool_call_id: "1",
+        name: "gmail_search_emails",
+        content: "Observation payload token budget test entry. ".repeat(150),
+      },
       { role: "user", content: "Latest follow up" },
       { role: "tool", tool_call_id: "2", name: "gmail_get_email", content: "Recent body" },
     ];

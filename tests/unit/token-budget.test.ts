@@ -5,10 +5,12 @@ import { ChatMessage } from "@/lib/llm/types";
 describe("Token Budget Enforcement", () => {
   const systemPrompt = "You are a helpful assistant.";
 
-  it("should estimate tokens based on character length heuristics", () => {
+  it("should count tokens accurately using cl100k_base BPE encoding", () => {
     expect(estimateTokens("")).toBe(0);
     expect(estimateTokens("abcd")).toBe(1);
-    expect(estimateTokens("12345678")).toBe(2);
+    expect(estimateTokens("12345678")).toBe(3);
+    expect(estimateTokens('{"a":1,"b":[true,false]}')).toBe(10);
+    expect(estimateTokens("你好世界こんにちは")).toBe(6);
   });
 
   it("should include all messages when within context budget", () => {

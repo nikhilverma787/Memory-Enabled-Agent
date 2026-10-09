@@ -623,5 +623,46 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
         )
       ).toBe(false);
     });
+
+    it("should interoperate end-to-end with the official @modelcontextprotocol/sdk Client & StreamableHTTPClientTransport", async () => {
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const { StreamableHTTPClientTransport } =
+        await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+
+      const sdkFetch: typeof fetch = async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        headers.set("Authorization", `Bearer ${tokenA}`);
+        const req = new Request(url, {
+          method: init?.method || "POST",
+          headers,
+          body: init?.body,
+        });
+        return handleMcpV1(req);
+      };
+
+      const transport = new StreamableHTTPClientTransport(new URL("http://localhost/api/v1/mcp"), {
+        fetch: sdkFetch,
+      });
+      const client = new Client({ name: "vitest-mcp-client", version: "1.0.0" });
+
+      await client.connect(transport);
+      const listed = await client.listTools();
+      expect(listed.tools.length).toBeGreaterThanOrEqual(6);
+      expect(listed.tools.some((t) => t.name === "calculate")).toBe(true);
+
+      const calcRes = await client.callTool({
+        name: "calculate",
+        arguments: { expression: "21 * 2" },
+      });
+      expect(calcRes.isError).toBe(false);
+      const parsed = JSON.parse(
+        (calcRes.content as Array<{ type: string; text: string }>)[0]?.text || "{}"
+      );
+      expect(parsed.result).toBe(42);
+
+      await client.close();
+    });
   });
 });

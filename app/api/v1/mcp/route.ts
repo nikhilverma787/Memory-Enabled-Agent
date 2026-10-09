@@ -1,10 +1,9 @@
-import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/require-user";
 import { AuthenticationError } from "@/lib/auth/types";
 import { ApiError } from "@/lib/api/api-error";
 import { enforceRateLimit } from "@/lib/security/rate-limiter";
-import { mcpServer, JsonRpcRequest } from "@/lib/modules/mcp/mcp-server";
+import { mcpServer } from "@/lib/modules/mcp/mcp-server";
 
 export async function POST(req: Request) {
   let rpcId: string | number | null = null;
@@ -22,48 +21,23 @@ export async function POST(req: Request) {
       );
     }
 
-    const existingSessionId = req.headers.get("mcp-session-id");
-
-    // JSON-RPC 2.0 Batch support
-    if (Array.isArray(body)) {
-      if (body.length === 0) {
-        return NextResponse.json(
-          {
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32600, message: "Invalid empty batch request" },
-          },
-          { status: 400 }
-        );
-      }
-      const batchResponses = await mcpServer.handleBatch(user.id, body as JsonRpcRequest[]);
-      if (batchResponses.length === 0) {
-        return new NextResponse(null, { status: 202 });
-      }
-      const headers: Record<string, string> = {};
-      if (existingSessionId) headers["Mcp-Session-Id"] = existingSessionId;
-      return NextResponse.json(batchResponses, { status: 200, headers });
+    if (Array.isArray(body) && body.length === 0) {
+      return NextResponse.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "Invalid empty batch request" },
+        },
+        { status: 400 }
+      );
     }
 
-    const singleReq = body as JsonRpcRequest;
-    rpcId = singleReq?.id ?? null;
-
-    const rpcResponse = await mcpServer.handleRequest(user.id, singleReq);
-
-    // Notifications must receive 202 Accepted with no body
-    if (rpcResponse === null) {
-      return new NextResponse(null, { status: 202 });
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+      rpcId = (body as { id?: string | number | null }).id ?? null;
     }
 
-    const headers: Record<string, string> = {};
-    if (singleReq?.method === "initialize" && !rpcResponse.error) {
-      headers["Mcp-Session-Id"] = existingSessionId || crypto.randomUUID();
-    } else if (existingSessionId) {
-      headers["Mcp-Session-Id"] = existingSessionId;
-    }
-
-    // Streamable HTTP spec: valid JSON-RPC responses (including JSON-RPC errors) return HTTP 200
-    return NextResponse.json(rpcResponse, { status: 200, headers });
+    const sdkResponse = await mcpServer.handleHttpRequest(user.id, req, body);
+    return sdkResponse as unknown as NextResponse;
   } catch (err: unknown) {
     if (err instanceof AuthenticationError) {
       return NextResponse.json(
@@ -94,17 +68,27 @@ export async function POST(req: Request) {
   }
 }
 
+export async function GET(req: Request) {
+  try {
+    const user = await requireUser(req);
+    const sdkResponse = await mcpServer.handleHttpRequest(user.id, req);
+    return sdkResponse as unknown as NextResponse;
+  } catch (err: unknown) {
+    if (err instanceof AuthenticationError) {
+      return NextResponse.json({ error: { code: "UNAUTHORIZED" } }, { status: 401 });
+    }
+    return NextResponse.json({ error: { code: "INTERNAL_ERROR" } }, { status: 500 });
+  }
+}
+
 export async function DELETE(req: Request) {
   try {
     await requireUser(req);
     return new NextResponse(null, { status: 204 });
   } catch (err: unknown) {
     if (err instanceof AuthenticationError) {
-      return NextResponse.json(
-        { jsonrpc: "2.0", id: null, error: { code: -32001, message: "Unauthorized" } },
-        { status: 401 }
-      );
+      return NextResponse.json({ error: { code: "UNAUTHORIZED" } }, { status: 401 });
     }
-    return NextResponse.json({ error: "Internal error" }, { status: 500 });
+    return NextResponse.json({ error: { code: "INTERNAL_ERROR" } }, { status: 500 });
   }
 }

@@ -10,6 +10,7 @@ dotenv.config();
 
 import { OpenAIEmbeddingProvider } from "@/lib/retrieval/embeddings";
 import { OpenAICompatibleProvider } from "@/lib/llm/providers/primary";
+import { isRetryableError, sleepWithJitter } from "@/lib/llm/retry-policy";
 import { ToolRegistry } from "@/lib/agent/tools/registry";
 import { parseAgentDecision } from "@/lib/agent/decision";
 
@@ -127,18 +128,32 @@ async function main() {
     let toolCorrect = 0;
     try {
       for (const tq of TOOL_QUERIES) {
-        const res = await llm.generate({
-          messages: [
-            {
-              role: "system",
-              content: "Choose the appropriate tool only when necessary; answer greetings directly.",
-            },
-            { role: "user", content: tq.prompt },
-          ],
-          tools,
-          temperature: 0,
-          maxOutputTokens: 200,
-        });
+        let res;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            res = await llm.generate({
+              messages: [
+                {
+                  role: "system",
+                  content:
+                    "Choose the appropriate tool only when necessary; answer greetings directly.",
+                },
+                { role: "user", content: tq.prompt },
+              ],
+              tools,
+              temperature: 0,
+              maxOutputTokens: 200,
+            });
+            break;
+          } catch (err) {
+            if (attempt < 3 && isRetryableError(err)) {
+              await sleepWithJitter(attempt);
+              continue;
+            }
+            throw err;
+          }
+        }
+        if (!res) continue;
         const decision = parseAgentDecision(res);
         const chosenTool =
           decision.type === "tool_call" ? decision.toolCalls?.[0]?.name || null : null;

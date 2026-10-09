@@ -249,7 +249,7 @@ export class ToolRegistry {
     this.register({
       name: "manage_memory",
       description:
-        "Create, list, search, or delete long-term user memories with logical key deduplication.",
+        "Create, update/supersede, or delete a specific long-term memory entry by logical key or memoryId (or list exact keys). Prefer retrieve_memories when recalling stored user preferences or searching memory.",
       inputSchema: {
         type: "object",
         properties: {
@@ -422,7 +422,7 @@ export class ToolRegistry {
     this.register({
       name: "retrieve_memories",
       description:
-        "Search and retrieve active long-term memories, user preferences, and project settings relevant to a topic.",
+        "Primary read tool to recall, list, and search active long-term memories, stored user preferences, and project settings.",
       isReadOnly: true,
       inputSchema: {
         type: "object",

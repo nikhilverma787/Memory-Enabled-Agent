@@ -1,5 +1,21 @@
+import { getEncoding, type Tiktoken } from "js-tiktoken";
 import { ChatMessage } from "@/lib/llm/types";
 import { ApiError } from "@/lib/api/api-error";
+
+let cachedEncoding: Tiktoken | null = null;
+let encodingLoadFailed = false;
+
+function getCl100kEncoding(): Tiktoken | null {
+  if (cachedEncoding) return cachedEncoding;
+  if (encodingLoadFailed) return null;
+  try {
+    cachedEncoding = getEncoding("cl100k_base");
+    return cachedEncoding;
+  } catch {
+    encodingLoadFailed = true;
+    return null;
+  }
+}
 
 export interface TokenBudgetConfig {
   maxContextTokens: number;
@@ -55,11 +71,27 @@ export const defaultTokenBudgetConfig: TokenBudgetConfig = {
 };
 
 /**
- * Improved token estimator that accounts for ASCII words, dense JSON/code punctuation,
- * and multi-byte/non-ASCII characters while preserving ~4 chars/token on plain ASCII text.
+ * Guard against js-tiktoken's O(L^2) BPE merge complexity on single unbroken
+ * non-whitespace runs (e.g., long base64 payloads or repeated characters).
+ * Normal prose/code passes directly through `encoding.encode(text)`.
  */
+const UNBROKEN_RUN_THRESHOLD = 128;
+
 export function estimateTokens(text: string): number {
   if (!text) return 0;
+
+  const encoding = getCl100kEncoding();
+  if (encoding) {
+    if (text.length > UNBROKEN_RUN_THRESHOLD && /\S{128}/.test(text)) {
+      const chunks = text.match(/[\s\S]{1,128}/g) || [text];
+      let total = 0;
+      for (const chunk of chunks) {
+        total += encoding.encode(chunk).length;
+      }
+      return total;
+    }
+    return encoding.encode(text).length;
+  }
 
   let nonAsciiCount = 0;
   let denseSymbolCount = 0;

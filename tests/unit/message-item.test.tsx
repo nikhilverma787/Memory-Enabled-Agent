@@ -101,4 +101,48 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
       expect(mockApproveAction).toHaveBeenCalledWith("act-123", "hash-abc-999");
     });
   });
+
+  it("renders markdown safely with react-markdown + rehype-sanitize (blocks XSS and javascript links)", () => {
+    const xssMsg: Message = {
+      id: "m-xss",
+      session_id: "s-1",
+      role: "assistant",
+      content: [
+        "### Summary Table",
+        "",
+        "| Name | Role |",
+        "| --- | --- |",
+        "| Alice | Engineer |",
+        "",
+        "[Safe Docs](https://example.com) and [Bad Link](javascript:alert(1))",
+        "",
+        '<script>window.__xss=1</script><img src="x" onerror="alert(1)" />',
+        "",
+        "```ts",
+        "const x = 42;",
+        "```",
+      ].join("\n"),
+      provider: "mock",
+      model: "mock-model",
+      request_id: null,
+      status: "completed",
+      api_metadata: {},
+      client_turn_id: null,
+      parent_message_id: null,
+      embedding_model: null,
+      created_at: new Date().toISOString(),
+    };
+
+    const { container } = render(React.createElement(MessageItem, { message: xssMsg }));
+    expect(screen.getByText("Summary Table")).toBeInTheDocument();
+    expect(screen.getByText("Alice")).toBeInTheDocument();
+    expect(screen.getByText("const x = 42;")).toBeInTheDocument();
+
+    const safeLink = screen.getByRole("link", { name: "Safe Docs" });
+    expect(safeLink).toHaveAttribute("href", "https://example.com");
+
+    expect(screen.queryByRole("link", { name: "Bad Link" })).not.toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
 });
