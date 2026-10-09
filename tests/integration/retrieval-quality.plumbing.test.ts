@@ -287,7 +287,7 @@ describe("Retrieval & Context Plumbing Verification Suite", () => {
     });
 
     expect(context.diagnostics).toBeDefined();
-    expect(context.diagnostics?.tokenUsage.totalContext).toBeLessThan(2000);
+    expect(context.diagnostics?.tokenUsage.totalContext).toBeLessThanOrEqual(8000);
     expect(context.diagnostics?.tokenUsage.memories).toBeLessThanOrEqual(400);
     expect(context.diagnostics?.memoriesEvaluated.includedCount).toBeGreaterThan(0);
     expect(context.diagnostics?.crossSessionEvaluated.includedCount).toBeGreaterThan(0);

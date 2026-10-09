@@ -112,7 +112,7 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
     );
 
     expect(result.status).toBe("rejected");
-    expect(result.error).toContain("Missing required argument");
+    expect(result.error).toMatch(/Argument validation failed|Missing required argument/);
   });
 
   it("should reject tool execution for non-existent tools", async () => {

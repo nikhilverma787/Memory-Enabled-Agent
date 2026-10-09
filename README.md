@@ -54,14 +54,14 @@ docker compose --profile test run --rm test
 docker compose up -d postgres
 ```
 
-> Note: Compose binds host port `127.0.0.1:5433` by default (override via `POSTGRES_HOST_PORT=5432`) so it never collides with a local PostgreSQL instance on `5432`. All Compose containers talk over `postgres:5432` internally.
+> Note: Compose binds host port `127.0.0.1:5434` by default (override via `POSTGRES_HOST_PORT=5432`) so it never collides with local PostgreSQL instances (`5432` / `5433`). All Compose containers talk over `postgres:5432` internally.
 
 ### 2. Configure environment variables
 
 ```bash
 cp .env.example .env.local
-# If using Docker Postgres with Option B, set DATABASE_URL port to 5433:
-# DATABASE_URL=postgresql://postgres:postgres@localhost:5433/conversation_ai
+# If using Docker Postgres with Option B, set DATABASE_URL port to 5434:
+# DATABASE_URL=postgresql://postgres:postgres@localhost:5434/conversation_ai
 ```
 
 Generate 32-byte secrets for `AUTH_SECRET` (required unless Supabase Auth is configured) and `ENCRYPTION_SECRET` (required when `GMAIL_MCP_ENABLED=true`):

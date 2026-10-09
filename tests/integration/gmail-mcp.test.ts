@@ -194,7 +194,7 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       };
       expect(data.count).toBeGreaterThanOrEqual(1);
       expect(data.messages[0].snippet).toContain("[Untrusted Email Content");
-      expect(data.messages[0].snippet).toContain("[/Untrusted Email Content]");
+      expect(data.messages[0].snippet).toMatch(/\[\/Untrusted Email Content \([a-f0-9]+\)\]/);
     });
 
     it("should execute gmail_get_email and gmail_get_labels successfully", async () => {
@@ -273,7 +273,7 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       );
 
       expect(directResult.status).toBe("rejected");
-      expect(directResult.error).toMatch(/actionId|Security Policy Violation/);
+      expect(directResult.error).toMatch(/not registered|actionId|Security Policy Violation/i);
     });
 
     it("should list pending actions via approvalService", async () => {

@@ -1,3 +1,11 @@
+import dotenv from "dotenv";
+dotenv.config({ path: ".env.local" });
+dotenv.config();
+
+if (!process.env.AUTH_SECRET && !process.env.DEV_AUTH_SECRET) {
+  process.env.AUTH_SECRET = "cli-benchmark-ephemeral-auth-secret-32b";
+}
+
 import { query, closeDbPool } from "../lib/db/client";
 import { buildConversationContext } from "../lib/chat/context-builder";
 import { setEmbeddingServiceForTest, MockEmbeddingProvider } from "../lib/retrieval/embeddings";
@@ -109,26 +117,38 @@ async function runBenchmark() {
     // Refresh statistics for PostgreSQL query planner
     await query("ANALYZE public.conversation_turns");
 
-    // 1. EXPLAIN (ANALYZE, BUFFERS) for Native pgvector
+    // 1. EXPLAIN (ANALYZE, BUFFERS) for Native pgvector using HNSW-compatible CTE
     const nativeExplainSql = `
       EXPLAIN (ANALYZE, BUFFERS)
+      WITH hnsw_candidates AS (
+        SELECT
+          ct.id AS "turnId",
+          ct.session_id AS "sessionId",
+          ct.user_message_id,
+          ct.assistant_message_id,
+          ct.created_at,
+          (ct.embedding_vec <=> $1::float8[]::vector) AS "similarityDistance"
+        FROM public.conversation_turns ct
+        WHERE ct.user_id = $2
+          AND ct.status = 'completed'
+          AND ct.embedding_vec IS NOT NULL
+          AND ct.embedding_model = 'text-embedding-3-small'
+        ORDER BY ct.embedding_vec <=> $1::float8[]::vector
+        LIMIT 20
+      )
       SELECT
-        ct.id AS "turnId",
-        ct.session_id AS "sessionId",
+        hc."turnId",
+        hc."sessionId",
         s.title AS "sessionTitle",
         um.content AS "userContent",
         am.content AS "assistantContent",
-        (ct.embedding_vec <=> $1::float8[]::vector) AS "similarityDistance"
-      FROM public.conversation_turns ct
-      JOIN public.sessions s ON s.id = ct.session_id
-      JOIN public.messages um ON um.id = ct.user_message_id
-      JOIN public.messages am ON am.id = ct.assistant_message_id
-      WHERE ct.user_id = $2
-        AND ct.status = 'completed'
-        AND ct.embedding_vec IS NOT NULL
-        AND ct.embedding_model = 'text-embedding-3-small'
-        AND (ct.embedding_vec <=> $1::float8[]::vector) <= 0.50
-      ORDER BY "similarityDistance" ASC, ct.created_at DESC, ct.id ASC
+        hc."similarityDistance"
+      FROM hnsw_candidates hc
+      JOIN public.sessions s ON s.id = hc."sessionId"
+      JOIN public.messages um ON um.id = hc.user_message_id
+      JOIN public.messages am ON am.id = hc.assistant_message_id
+      WHERE hc."similarityDistance" <= 0.50
+      ORDER BY hc."similarityDistance" ASC, hc.created_at DESC, hc."turnId" ASC
       LIMIT 5
     `;
 

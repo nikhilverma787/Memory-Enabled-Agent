@@ -24,3 +24,30 @@ The platform uses PostgreSQL 16 with `pgvector`, managed via **12 sequential, id
 ```bash
 npm run db:migrate
 ```
+
+## Retrieval Query Plan & Benchmarks (`M-4`)
+
+Verified via `npx tsx scripts/explain-and-benchmark.ts` against `pgvector/pgvector:pg16` (`vector(1536)` with HNSW cosine ops):
+
+- **HNSW kNN Scan (`conversation_turns` — 1,000 rows):**
+  ```text
+  Limit  (cost=66.05..87.43 rows=5 width=24) (actual time=0.242..0.266 rows=5 loops=1)
+    Buffers: shared hit=198
+    ->  Index Scan using idx_conversation_turns_hnsw_cosine on conversation_turns
+          Order By: (embedding_vec <=> $1::vector)
+          Filter: (user_id = $2::uuid)
+  Planning Time: 0.114 ms
+  Execution Time: 0.280 ms
+  ```
+- **Latency Comparison (Native `pgvector <=>` vs. PL/pgSQL `cosine_distance(float8[], float8[])`):**
+
+| Turns | Method | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | Speedup |
+|---:|---|---:|---:|---:|---:|---:|
+| 100 | Native `pgvector` | 2.00 | 1.92 | 2.75 | 3.10 | 114.20x |
+| 100 | Custom `float8[]` | 228.93 | 183.10 | 622.03 | 638.72 | 1.0x |
+| 500 | Native `pgvector` | 6.86 | 6.67 | 8.38 | 8.53 | 132.63x |
+| 500 | Custom `float8[]` | 909.91 | 893.10 | 1026.29 | 1096.56 | 1.0x |
+| 1000 | Native `pgvector` | 11.80 | 11.65 | 12.96 | 15.57 | 153.76x |
+| 1000 | Custom `float8[]` | 1814.99 | 1787.14 | 1959.51 | 2183.27 | 1.0x |
+
+> Note: Production queries in `lib/db/queries/conversation-turns.ts` isolate `ORDER BY ct.embedding_vec <=> $1 LIMIT $k` inside an inner CTE before threshold filtering and metadata tie-breaking so PostgreSQL's planner can use `idx_conversation_turns_hnsw_cosine`.
