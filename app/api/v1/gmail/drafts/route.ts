@@ -7,8 +7,8 @@ import { ApiError } from "@/lib/api/api-error";
 
 export const GET = withApiHandler(async (req: Request) => {
   const user = await requireUser(req);
-  const result = await gmailService.searchEmails(user.id, { query: "is:draft", maxResults: 20 });
-  return apiSuccess({ count: result.messages.length, drafts: result.messages });
+  const result = await gmailService.listDrafts(user.id, { maxResults: 20 });
+  return apiSuccess({ count: result.drafts.length, drafts: result.drafts });
 });
 
 export const POST = withApiHandler(async (req: Request) => {

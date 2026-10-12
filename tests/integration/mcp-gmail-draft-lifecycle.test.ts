@@ -64,6 +64,16 @@ describe("Gmail MCP Complete Draft Lifecycle & Tools Suite", () => {
     expect(createRes.actionId).toBeDefined();
     expect(createRes.draftId).toBeDefined();
 
+    // 1b. List Drafts
+    const listTool = registry.get("gmail_list_drafts");
+    expect(listTool).toBeDefined();
+    const listRes = (await listTool!.handler(ctx, {})) as {
+      count: number;
+      drafts: Array<{ draftId: string; messageId: string }>;
+    };
+    expect(listRes.count).toBeGreaterThanOrEqual(1);
+    expect(listRes.drafts[0].draftId).toBeDefined();
+
     // 2. Update Draft
     const updateTool = registry.get("gmail_update_draft");
     expect(updateTool).toBeDefined();

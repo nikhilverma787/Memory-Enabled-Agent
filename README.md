@@ -26,7 +26,7 @@ A full-stack Next.js 15 + TypeScript conversational AI platform featuring a Lang
   - Enforced inside `ToolExecutor.executeTool` across **both** the chat graph and `/api/v1/mcp` (`gmail_send_email` is not registered as a callable tool; email dispatch occurs exclusively via `POST /api/v1/actions/:id/approve` with `contentHash`).
 - **Streamable HTTP MCP Server (`app/api/v1/mcp/route.ts`)**: Supports `initialize`, `notifications/*` (HTTP 202), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (returning `isError: true` on tool failures), `Mcp-Session-Id`, and JSON-RPC batches.
 - **Background Worker (`scripts/worker.ts`)**: Standalone polling worker (`npm run worker`) using `FOR UPDATE SKIP LOCKED` leasing, stale-lease recovery, and exponential backoff (`2s, 8s, 32s`) for `memory_extraction`, `turn_indexing`, and `memory_indexing`.
-- **Tool Catalog**: **6 built-in tools** (`search_conversation_history`, `get_user_context`, `manage_memory`, `list_sessions`, `calculate`, `retrieve_memories`) and **12 Gmail tools** when `GMAIL_MCP_ENABLED=true` (**18 total**), all validated with Zod schemas (`validationSchema`).
+- **Tool Catalog**: **6 built-in tools** (`search_conversation_history`, `get_user_context`, `manage_memory`, `list_sessions`, `calculate`, `retrieve_memories`) and **13 Gmail tools** when `GMAIL_MCP_ENABLED=true` (**19 total**), all validated with Zod schemas (`validationSchema`).
 
 ---
 

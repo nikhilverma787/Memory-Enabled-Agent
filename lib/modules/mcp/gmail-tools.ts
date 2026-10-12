@@ -148,7 +148,59 @@ export const GMAIL_TOOLS: ToolDefinition[] = [
     },
   },
 
-  // 4. Create Draft (Generates Draft + Registers Pending Approval Action)
+  // 4. List Drafts
+  {
+    name: "gmail_list_drafts",
+    description:
+      "Lists the user's existing Gmail drafts and returns each draft's draftId (distinct from messageId), threadId, recipient, subject, and snippet. Always call this before gmail_update_draft or gmail_delete_draft.",
+    isReadOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional search query to filter drafts." },
+        maxResults: {
+          type: "number",
+          description: "Maximum drafts to return (default: 10, max: 50).",
+        },
+        includeSpamTrash: {
+          type: "boolean",
+          description: "Whether to include drafts in Spam/Trash.",
+        },
+      },
+    },
+    validationSchema: z.object({
+      query: z.string().optional(),
+      maxResults: z.number().int().min(1).max(50).optional(),
+      includeSpamTrash: z.boolean().optional(),
+    }),
+    handler: async (ctx: ToolExecutionContext, args: Record<string, unknown>) => {
+      const query = args.query ? String(args.query) : undefined;
+      const maxResults = typeof args.maxResults === "number" ? Math.min(args.maxResults, 50) : 10;
+      const includeSpamTrash = Boolean(args.includeSpamTrash);
+
+      const result = await gmailService.listDrafts(ctx.userId, {
+        query,
+        maxResults,
+        includeSpamTrash,
+      });
+
+      return {
+        count: result.drafts.length,
+        drafts: result.drafts.map((d) => ({
+          draftId: d.id,
+          messageId: d.message.id,
+          threadId: d.message.threadId,
+          sender: sanitizeEmailHeader(d.message.sender),
+          recipient: sanitizeEmailHeader(d.message.recipient),
+          subject: sanitizeEmailHeader(d.message.subject),
+          date: d.message.date,
+          snippet: sanitizeEmailContent(d.message.snippet),
+        })),
+      };
+    },
+  },
+
+  // 4a. Create Draft (Generates Draft + Registers Pending Approval Action)
   {
     name: "gmail_create_draft",
     description:
@@ -251,7 +303,8 @@ export const GMAIL_TOOLS: ToolDefinition[] = [
   // 4b. Update Draft
   {
     name: "gmail_update_draft",
-    description: "Updates an existing email draft by draftId.",
+    description:
+      "Updates an existing email draft by draftId. Call gmail_list_drafts first to retrieve the exact draftId (do not use a messageId from gmail_search_emails unless updating that draft).",
     inputSchema: {
       type: "object",
       properties: {
@@ -305,7 +358,8 @@ export const GMAIL_TOOLS: ToolDefinition[] = [
   // 4c. Delete Draft (Requires Human Approval)
   {
     name: "gmail_delete_draft",
-    description: "Deletes an email draft by draftId. Requires explicit user approval.",
+    description:
+      "Deletes an email draft by draftId. Requires explicit user approval. Call gmail_list_drafts first to get the exact draftId (do not pass a sent/received messageId; use gmail_trash_email for regular messages).",
     requiresApproval: true,
     approvalActionType: "gmail_delete_draft",
     inputSchema: {

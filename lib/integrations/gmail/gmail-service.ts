@@ -245,15 +245,100 @@ export class GmailService {
   }
 
   /**
-   * Retrieves a draft by ID
+   * Lists drafts in the user's Gmail account, returning true Gmail Draft IDs (`draft.id`)
+   * distinct from message IDs (`draft.message.id`).
    */
-  async getDraft(userId: string, draftId: string): Promise<GmailDraft> {
+  async listDrafts(
+    userId: string,
+    options: { query?: string; maxResults?: number; includeSpamTrash?: boolean } = {}
+  ): Promise<{ drafts: GmailDraft[]; nextPageToken?: string; resultSizeEstimate: number }> {
+    const params = new URLSearchParams();
+    if (options.query) params.set("q", options.query);
+    if (options.maxResults) params.set("maxResults", String(Math.min(options.maxResults, 50)));
+    if (options.includeSpamTrash) params.set("includeSpamTrash", "true");
+
+    const qs = params.toString();
+    const endpoint = qs ? `/drafts?${qs}` : "/drafts";
+    const listRes = await this.fetchGmail<{
+      drafts?: Array<{ id: string; message?: { id: string; threadId?: string } }>;
+      nextPageToken?: string;
+      resultSizeEstimate?: number;
+    }>(userId, endpoint);
+
+    const rawDrafts = listRes.drafts || [];
+    const hydrated: GmailDraft[] = [];
+
+    for (const d of rawDrafts) {
+      try {
+        const draft = await this.getDraftDirect(userId, d.id);
+        hydrated.push(draft);
+      } catch (err) {
+        logger.warn("Failed fetching individual Gmail draft details", { draftId: d.id, err });
+      }
+    }
+
+    return {
+      drafts: hydrated,
+      nextPageToken: listRes.nextPageToken,
+      resultSizeEstimate: listRes.resultSizeEstimate ?? hydrated.length,
+    };
+  }
+
+  private async getDraftDirect(userId: string, draftId: string): Promise<GmailDraft> {
     const res = await this.fetchGmail<{ id: string; message: { id: string } }>(
       userId,
       `/drafts/${encodeURIComponent(draftId)}`
     );
     const fullMsg = await this.getEmail(userId, res.message.id);
     return { id: res.id, message: fullMsg };
+  }
+
+  private isNotFoundError(err: unknown): boolean {
+    return err instanceof Error && err.message.includes("Gmail API request failed (404)");
+  }
+
+  /**
+   * Resolves a caller-supplied draft identifier that may be either a true Gmail `draft.id`
+   * (typically prefixed with `r...`) or the draft's underlying `message.id` (from `searchEmails`).
+   */
+  async resolveDraftId(
+    userId: string,
+    candidateId: string
+  ): Promise<{ draftId: string; draft: GmailDraft } | null> {
+    const trimmed = candidateId.trim();
+    if (!trimmed) return null;
+
+    try {
+      const direct = await this.getDraftDirect(userId, trimmed);
+      return { draftId: direct.id, draft: direct };
+    } catch (err) {
+      if (!this.isNotFoundError(err)) {
+        throw err;
+      }
+    }
+
+    const listRes = await this.fetchGmail<{
+      drafts?: Array<{ id: string; message?: { id: string; threadId?: string } }>;
+    }>(userId, "/drafts?maxResults=100&includeSpamTrash=true");
+
+    const match = (listRes.drafts || []).find((d) => d.id === trimmed || d.message?.id === trimmed);
+    if (!match) {
+      return null;
+    }
+
+    const draft = await this.getDraftDirect(userId, match.id);
+    return { draftId: match.id, draft };
+  }
+
+  /**
+   * Retrieves a draft by draftId (with fallback resolution if a draft messageId is provided)
+   */
+  async getDraft(userId: string, draftId: string): Promise<GmailDraft> {
+    const resolved = await this.resolveDraftId(userId, draftId);
+    if (!resolved) {
+      throw new Error(`Gmail API request failed (404): Draft "${draftId}" was not found.`);
+    }
+    return resolved.draft;
   }
 
   /**
@@ -265,26 +350,54 @@ export class GmailService {
     options: GmailCreateDraftOptions
   ): Promise<GmailDraft> {
     const raw = createRawEmail(options);
-    const res = await this.fetchGmail<{ id: string; message: { id: string } }>(
-      userId,
-      `/drafts/${encodeURIComponent(draftId)}`,
-      {
-        method: "PUT",
-        body: JSON.stringify({ message: { raw, threadId: options.threadId } }),
-      }
-    );
+    const sendPut = (targetDraftId: string) =>
+      this.fetchGmail<{ id: string; message: { id: string } }>(
+        userId,
+        `/drafts/${encodeURIComponent(targetDraftId)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ message: { raw, threadId: options.threadId } }),
+        }
+      );
+
+    let res: { id: string; message: { id: string } };
+    try {
+      res = await sendPut(draftId);
+    } catch (err) {
+      if (!this.isNotFoundError(err)) throw err;
+      const resolved = await this.resolveDraftId(userId, draftId);
+      if (!resolved) throw err;
+      res = await sendPut(resolved.draftId);
+    }
+
     const fullMsg = await this.getEmail(userId, res.message.id);
     return { id: res.id, message: fullMsg };
   }
 
   /**
-   * Deletes a draft
+   * Deletes a draft (automatically resolves draft messageId -> draftId on 404)
    */
   async deleteDraft(userId: string, draftId: string): Promise<boolean> {
-    await this.fetchGmail(userId, `/drafts/${encodeURIComponent(draftId)}`, {
-      method: "DELETE",
-    });
-    return true;
+    try {
+      await this.fetchGmail(userId, `/drafts/${encodeURIComponent(draftId)}`, {
+        method: "DELETE",
+      });
+      return true;
+    } catch (err) {
+      if (!this.isNotFoundError(err)) {
+        throw err;
+      }
+      const resolved = await this.resolveDraftId(userId, draftId);
+      if (!resolved) {
+        throw new Error(
+          `Gmail draft "${draftId}" was not found (checked both draft IDs and draft message IDs). Use gmail_list_drafts to inspect existing drafts.`
+        );
+      }
+      await this.fetchGmail(userId, `/drafts/${encodeURIComponent(resolved.draftId)}`, {
+        method: "DELETE",
+      });
+      return true;
+    }
   }
 
   /**
@@ -405,6 +518,21 @@ export class GmailService {
       return {
         id: mockId,
         message: { id: `mock-draft-msg-${Date.now()}`, threadId: `mock-thread-${Date.now()}` },
+      } as T;
+    }
+
+    if (
+      (endpoint === "/drafts" || endpoint.startsWith("/drafts?")) &&
+      (!options.method || options.method === "GET")
+    ) {
+      return {
+        drafts: [
+          {
+            id: "mock-draft-001",
+            message: { id: "mock-msg-001", threadId: "mock-thread-001" },
+          },
+        ],
+        resultSizeEstimate: 1,
       } as T;
     }
 

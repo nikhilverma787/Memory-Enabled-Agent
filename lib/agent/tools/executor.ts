@@ -98,27 +98,77 @@ export class ToolExecutor {
 
     // 4. Human-in-the-Loop Approval Boundary (enforced at executor across ALL entry points: graph & MCP)
     if (tool.requiresApproval && !context.approvedActionId) {
+      let resolvedArgs: Record<string, unknown> = { ...args };
+      let previewTo = typeof args.to === "string" ? args.to : "";
+      let previewSubject = typeof args.subject === "string" ? args.subject : tool.name;
+      let previewBody = typeof args.body === "string" ? args.body : JSON.stringify(args);
+
+      // Resolve messageId -> draftId and verify draft exists before queuing deletion approval
+      if (tool.name === "gmail_delete_draft" && typeof args.draftId === "string") {
+        const candidateId = args.draftId.trim();
+        let resolved: {
+          draftId: string;
+          draft: { message?: { recipient?: string; subject?: string; snippet?: string } };
+        } | null = null;
+        let connected = false;
+        try {
+          const { gmailOAuth } = await import("@/lib/integrations/gmail/gmail-oauth");
+          const status = await gmailOAuth.getConnectionStatus(context.userId);
+          connected = status.connected;
+          if (connected) {
+            const { gmailService } = await import("@/lib/integrations/gmail/gmail-service");
+            resolved = await gmailService.resolveDraftId(context.userId, candidateId);
+          }
+        } catch {
+          // If OAuth / DB lookup is unavailable (e.g., isolated unit test), allow approval queue creation
+        }
+
+        if (connected && !resolved) {
+          const durationMs = Date.now() - start;
+          const result: ToolExecutionResult = {
+            toolName,
+            status: "rejected",
+            args,
+            error: `Gmail draft "${candidateId}" was not found. Call gmail_list_drafts to inspect existing drafts and pass a valid draftId (or use gmail_trash_email for a non-draft message).`,
+            durationMs,
+          };
+          await this.recordAudit(context, result);
+          return result;
+        }
+
+        if (resolved) {
+          resolvedArgs = { ...resolvedArgs, draftId: resolved.draftId };
+          previewTo = resolved.draft.message?.recipient || previewTo;
+          previewSubject = `Delete draft: ${resolved.draft.message?.subject || resolved.draftId}`;
+          previewBody = resolved.draft.message?.snippet || `Draft ID: ${resolved.draftId}`;
+        }
+      }
+
       const { approvalService } = await import("@/lib/agent/approval/approval-service");
+      const preview = {
+        to: previewTo,
+        subject: previewSubject,
+        body: previewBody,
+      };
       const action = await approvalService.createPendingAction({
         userId: context.userId,
         sessionId: context.sessionId,
         actionType: tool.approvalActionType || tool.name,
         payload: {
-          to: typeof args.to === "string" ? args.to : "",
-          subject: typeof args.subject === "string" ? args.subject : tool.name,
-          body: typeof args.body === "string" ? args.body : JSON.stringify(args),
-          ...args,
+          ...preview,
+          ...resolvedArgs,
         },
       });
       const durationMs = Date.now() - start;
       const result: ToolExecutionResult = {
         toolName,
         status: "rejected",
-        args,
+        args: resolvedArgs,
         result: {
           status: "waiting_for_approval",
           actionId: action.id,
           contentHash: action.content_hash,
+          preview,
         },
         error: `APPROVAL_REQUIRED:${action.id}`,
         durationMs,

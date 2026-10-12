@@ -1,9 +1,14 @@
 import crypto from "crypto";
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { ToolRegistry } from "@/lib/agent/tools/registry";
 import { ToolExecutor } from "@/lib/agent/tools/executor";
 import { McpServer } from "@/lib/modules/mcp/mcp-server";
-import { GmailOAuthService, generatePkcePair } from "@/lib/integrations/gmail/gmail-oauth";
+import {
+  GmailOAuthService,
+  generatePkcePair,
+  gmailOAuth,
+} from "@/lib/integrations/gmail/gmail-oauth";
+import { gmailService } from "@/lib/integrations/gmail/gmail-service";
 import {
   generateOAuthState,
   verifyOAuthState,
@@ -169,5 +174,77 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     expect(codeVerifier.length).toBeGreaterThanOrEqual(43);
     const expectedChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
     expect(codeChallenge).toBe(expectedChallenge);
+  });
+
+  it("Gmail drafts: gmail_list_drafts is registered and deleteDraft resolves messageId -> draftId on 404", async () => {
+    const listTool = GMAIL_TOOLS.find((t) => t.name === "gmail_list_drafts");
+    expect(listTool).toBeDefined();
+    expect(listTool?.isReadOnly).toBe(true);
+
+    const tokenSpy = vi
+      .spyOn(gmailOAuth, "getValidAccessToken")
+      .mockResolvedValue("ya29.real-token");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/drafts/1a25e4ded7575f45") && init?.method === "DELETE") {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: "Requested entity was not found." } }),
+          {
+            status: 404,
+          }
+        );
+      }
+      if (url.endsWith("/drafts/1a25e4ded7575f45") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: "Requested entity was not found." } }),
+          {
+            status: 404,
+          }
+        );
+      }
+      if (url.includes("/drafts?maxResults=100")) {
+        return new Response(
+          JSON.stringify({
+            drafts: [
+              { id: "r-real-draft-999", message: { id: "1a25e4ded7575f45", threadId: "t1" } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/drafts/r-real-draft-999") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({ id: "r-real-draft-999", message: { id: "1a25e4ded7575f45" } }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/messages/1a25e4ded7575f45")) {
+        return new Response(
+          JSON.stringify({
+            id: "1a25e4ded7575f45",
+            threadId: "t1",
+            snippet: "Draft body",
+            payload: { headers: [{ name: "Subject", value: "Test Draft" }] },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/drafts/r-real-draft-999") && init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected fetch URL: ${url} (${init?.method || "GET"})`);
+    });
+
+    try {
+      const deleted = await gmailService.deleteDraft("user-1", "1a25e4ded7575f45");
+      expect(deleted).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/drafts/r-real-draft-999"),
+        expect.objectContaining({ method: "DELETE" })
+      );
+    } finally {
+      tokenSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
   });
 });
