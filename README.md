@@ -37,6 +37,7 @@ A full-stack Next.js 15 + TypeScript conversational AI platform featuring a Lang
 Start PostgreSQL (`pgvector`), run all 12 migrations, and boot the backend (`:3000`), frontend (`:3001`), and background worker in one command:
 
 ```bash
+npm run docker:init   # generates random AUTH_SECRET / ENCRYPTION_SECRET in gitignored .env
 docker compose up --build
 ```
 

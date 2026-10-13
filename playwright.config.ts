@@ -9,7 +9,7 @@ export default defineConfig({
   use: {
     baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL || "http://localhost:3001",
     trace: "off",
-    channel: "chrome",
+    ...(process.env.CI ? {} : { channel: "chrome" }),
     headless: true,
   },
   webServer: [
@@ -21,6 +21,9 @@ export default defineConfig({
       env: {
         PLAYWRIGHT_TEST: "true",
         ALLOW_MOCK_LLM: "true",
+        LLM_PROVIDER: "mock",
+        EMBEDDING_PROVIDER: "mock",
+        AUTH_SECRET: "playwright-test-e2e-secret-key-32b-min-secure",
         DEV_AUTH_SECRET: "playwright-test-e2e-secret-key-32b-min-secure",
       },
     },

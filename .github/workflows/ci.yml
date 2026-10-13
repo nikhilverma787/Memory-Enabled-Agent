@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master, main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -48,9 +52,6 @@ jobs:
       - name: Run database migrations
         run: npm run db:migrate
 
-      - name: Generate Next.js type definitions
-        run: npx next typegen && npx next typegen client
-
       - name: Typecheck
         run: npm run typecheck
 
@@ -68,3 +69,11 @@ jobs:
 
       - name: Production build
         run: npm run build
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests (Playwright)
+        run: npm run test:e2e
+        env:
+          ALLOW_MOCK_LLM: "true"

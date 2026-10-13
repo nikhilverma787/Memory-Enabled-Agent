@@ -27,6 +27,7 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "console": "tsx scripts/console.ts",
     "generate:postman": "tsx scripts/generate-postman-collection.ts",
+    "docker:init": "tsx scripts/init-env.ts",
     "docker:up": "docker compose up --build",
     "docker:down": "docker compose down",
     "docker:test": "docker compose --profile test run --rm test"

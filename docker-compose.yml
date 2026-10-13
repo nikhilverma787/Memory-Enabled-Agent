@@ -1,11 +1,10 @@
 x-app-env: &app-env
-  NODE_ENV: ${NODE_ENV:-production}
+  NODE_ENV: ${NODE_ENV:-development}
   DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-conversation_ai}
-  AUTH_SECRET: ${AUTH_SECRET:-docker-local-dev-auth-secret-minimum-32-bytes}
-  DEV_AUTH_SECRET: ${DEV_AUTH_SECRET:-docker-local-dev-auth-secret-minimum-32-bytes}
-  ENCRYPTION_SECRET: ${ENCRYPTION_SECRET:-docker-local-dev-encryption-secret-32-bytes}
-  ALLOW_MOCK_LLM: ${ALLOW_MOCK_LLM:-true}
-  ALLOW_DEV_AUTH: ${ALLOW_DEV_AUTH:-true}
+  AUTH_SECRET: ${AUTH_SECRET:?Run 'npm run docker:init' or set AUTH_SECRET in .env (>=32 chars)}
+  ENCRYPTION_SECRET: ${ENCRYPTION_SECRET:-}
+  ALLOW_MOCK_LLM: ${ALLOW_MOCK_LLM:-false}
+  ALLOW_DEV_AUTH: ${ALLOW_DEV_AUTH:-false}
   LLM_PROVIDER: ${LLM_PROVIDER:-mock}
   LLM_API_KEY: ${LLM_API_KEY:-}
   LLM_BASE_URL: ${LLM_BASE_URL:-}
@@ -60,7 +59,7 @@ services:
       <<: *app-env
     command: ["npm", "run", "start:backend"]
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -74,7 +73,7 @@ services:
       API_PROXY_TARGET: http://backend:3000
     command: ["npm", "run", "start:frontend"]
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     depends_on:
       backend:
         condition: service_started
@@ -97,6 +96,9 @@ services:
     environment:
       <<: *app-env
       NODE_ENV: test
+      AUTH_SECRET: docker-compose-ephemeral-test-auth-secret-32b
+      ENCRYPTION_SECRET: docker-compose-ephemeral-encryption-secret-32b
+      ALLOW_MOCK_LLM: "true"
     command:
       - sh
       - -c
