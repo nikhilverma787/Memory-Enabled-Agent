@@ -24,6 +24,7 @@ export interface GenerateInput {
   maxOutputTokens?: number;
   temperature?: number;
   signal?: AbortSignal;
+  deadlineMs?: number;
   tools?: Array<{
     type: "function";
     function: {

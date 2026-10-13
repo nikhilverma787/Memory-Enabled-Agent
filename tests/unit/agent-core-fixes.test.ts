@@ -373,4 +373,42 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("M-7: returns final answer directly without extra synthesis call when solved on maxSteps", async () => {
+    let llmCalls = 0;
+    const reg = new ProviderRegistry();
+    reg.register(
+      new MockLLMProvider({
+        id: "mock",
+        customHandler: () => {
+          llmCalls++;
+          return {
+            content: llmCalls === 1 ? "Final Answer: The answer is 42." : "Final Answer: SYNTHESIZED AGAIN",
+            provider: "mock",
+            model: "m",
+            usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },
+            latencyMs: 1,
+          };
+        },
+      })
+    );
+
+    const router = new LLMRouter(reg, { primaryProvider: "mock", enableFallback: false });
+    const runtime = new AgentRuntime(new ToolRegistry(), new ToolExecutor(), router);
+
+    const res = await runtime.run({
+      userId: "u-1",
+      sessionId: "s-1",
+      message: "What is the answer?",
+      contextMessages: [
+        { role: "system", content: "SYS" },
+        { role: "user", content: "What is the answer?" },
+      ],
+      config: { maxSteps: 1 },
+    });
+
+    expect(llmCalls).toBe(1);
+    expect(res.finishReason).toBe("stop");
+    expect(res.content).toBe("The answer is 42.");
+  });
 });

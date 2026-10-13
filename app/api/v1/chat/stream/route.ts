@@ -22,11 +22,21 @@ export const POST = withApiHandler(async (req: Request) => {
   const parsed = chatRequestSchema.parse(body);
 
   const encoder = new TextEncoder();
+  const abortController = new AbortController();
+  const onReqAbort = () => abortController.abort();
+  req.signal?.addEventListener("abort", onReqAbort, { once: true });
+
+  let streamClosed = false;
 
   const stream = new ReadableStream({
     async start(controller) {
       const sendSse = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        if (streamClosed || abortController.signal.aborted) return;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          streamClosed = true;
+        }
       };
 
       try {
@@ -35,6 +45,7 @@ export const POST = withApiHandler(async (req: Request) => {
           sessionId: parsed.sessionId,
           clientTurnId: parsed.clientTurnId,
           message: parsed.message,
+          signal: abortController.signal,
           onEvent: (ev) => {
             sendSse(ev.type, ev);
           },
@@ -42,6 +53,15 @@ export const POST = withApiHandler(async (req: Request) => {
 
         sendSse("done", result);
       } catch (err: unknown) {
+        if (abortController.signal.aborted) {
+          logger.info("SSE client disconnected mid-turn", {
+            userId: user.id,
+            sessionId: parsed.sessionId,
+            clientTurnId: parsed.clientTurnId,
+          });
+          return;
+        }
+
         logger.error("SSE streaming chat turn failed", {
           userId: user.id,
           sessionId: parsed.sessionId,
@@ -59,13 +79,26 @@ export const POST = withApiHandler(async (req: Request) => {
         } else {
           sendSse("error", {
             code: "INTERNAL_ERROR",
-            message: err instanceof Error ? err.message : "An unexpected error occurred",
+            message: "An unexpected error occurred while processing your request.",
             status: 500,
           });
         }
       } finally {
-        controller.close();
+        req.signal?.removeEventListener("abort", onReqAbort);
+        if (!streamClosed) {
+          streamClosed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already cancelled or closed by peer
+          }
+        }
       }
+    },
+    cancel() {
+      streamClosed = true;
+      abortController.abort();
+      req.signal?.removeEventListener("abort", onReqAbort);
     },
   });
 

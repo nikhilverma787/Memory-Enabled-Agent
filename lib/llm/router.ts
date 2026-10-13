@@ -73,11 +73,20 @@ export class LLMRouter {
         ? env.LLM_FALLBACK_PROVIDERS.split(",")
             .map((s) => s.trim())
             .filter(Boolean)
-        : ["fallback"]);
+        : []);
+
+    // Only include the built-in "fallback" provider when distinct fallback settings are configured
+    const hasDistinctFallback = Boolean(
+      (env.LLM_FALLBACK_MODEL && env.LLM_FALLBACK_MODEL !== env.LLM_MODEL) ||
+        (env.LLM_FALLBACK_BASE_URL && env.LLM_FALLBACK_BASE_URL !== env.LLM_BASE_URL) ||
+        (env.LLM_FALLBACK_API_KEY && env.LLM_FALLBACK_API_KEY !== env.LLM_API_KEY)
+    );
+    const effectiveFallbacks =
+      fallbackIds.length > 0 ? fallbackIds : hasDistinctFallback ? ["fallback"] : [];
 
     const providerChain: string[] = [primaryId];
     if (enableFallback) {
-      for (const fb of fallbackIds) {
+      for (const fb of effectiveFallbacks) {
         if (!providerChain.includes(fb)) {
           providerChain.push(fb);
         }
@@ -87,6 +96,13 @@ export class LLMRouter {
     const attempts: AttemptDiagnostic[] = [];
 
     for (const providerId of providerChain) {
+      if (input.signal?.aborted) {
+        throw new ProviderError("Request aborted by client", "TIMEOUT", providerId, false, 499);
+      }
+      if (input.deadlineMs !== undefined && input.deadlineMs - Date.now() < 250) {
+        break;
+      }
+
       const provider = this.registry.get(providerId);
       if (!provider) {
         logger.warn("Configured LLM provider not found in registry; skipping", { providerId });
@@ -97,9 +113,32 @@ export class LLMRouter {
       const maxRetries = defaultRetryConfig.maxRetries;
 
       while (attempt <= maxRetries) {
+        if (input.signal?.aborted) {
+          throw new ProviderError("Request aborted by client", "TIMEOUT", providerId, false, 499);
+        }
+        const remainingMs =
+          input.deadlineMs !== undefined ? input.deadlineMs - Date.now() : undefined;
+        if (remainingMs !== undefined && remainingMs < 250) {
+          break;
+        }
+
+        const attemptController = new AbortController();
+        const onParentAbort = () => attemptController.abort();
+        if (input.signal) {
+          if (input.signal.aborted) attemptController.abort();
+          else input.signal.addEventListener("abort", onParentAbort, { once: true });
+        }
+        const deadlineTimer =
+          remainingMs !== undefined
+            ? setTimeout(() => attemptController.abort(), remainingMs)
+            : undefined;
+
         const start = Date.now();
         try {
-          const result = await provider.generate(input);
+          const result = await provider.generate({
+            ...input,
+            signal: attemptController.signal,
+          });
           const latencyMs = Date.now() - start;
 
           attempts.push({
@@ -115,6 +154,12 @@ export class LLMRouter {
           };
         } catch (error: unknown) {
           const latencyMs = Date.now() - start;
+          if (input.signal?.aborted) {
+            throw error instanceof ProviderError
+              ? error
+              : new ProviderError("Request aborted by client", "TIMEOUT", providerId, false, 499);
+          }
+
           const retryable = isRetryableError(error);
 
           const outcome =
@@ -131,15 +176,20 @@ export class LLMRouter {
             error: error instanceof Error ? error.message : "Unknown error",
           });
 
-          if (retryable && attempt < maxRetries) {
+          const leftAfterError =
+            input.deadlineMs !== undefined ? input.deadlineMs - Date.now() : Infinity;
+          if (retryable && attempt < maxRetries && leftAfterError > 800) {
             attempt++;
             const retryAfterMs = error instanceof ProviderError ? error.retryAfterMs : undefined;
             await sleepWithJitter(attempt, defaultRetryConfig, retryAfterMs);
             continue;
           }
 
-          // Non-retryable or retries exhausted, break inner loop to try next fallback provider
+          // Non-retryable, out of deadline budget, or retries exhausted
           break;
+        } finally {
+          if (deadlineTimer) clearTimeout(deadlineTimer);
+          input.signal?.removeEventListener("abort", onParentAbort);
         }
       }
     }

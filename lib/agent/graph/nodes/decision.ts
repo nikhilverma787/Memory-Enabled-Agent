@@ -13,9 +13,23 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
   const toolRegistry = registry || getToolRegistry();
   const llmRouter = router || getLLMRouter();
 
-  return async function agentDecision(state: AgentStateType): Promise<AgentStateUpdate> {
+  return async function agentDecision(
+    state: AgentStateType,
+    config?: { configurable?: { signal?: AbortSignal; deadlineMs?: number } }
+  ): Promise<AgentStateUpdate> {
     const now = Date.now();
-    const elapsed = now - (state.startTime || now);
+    const startTime = state.startTime || now;
+    const elapsed = now - startTime;
+    const deadlineMs = config?.configurable?.deadlineMs ?? startTime + state.timeoutMs;
+    const signal = config?.configurable?.signal;
+
+    if (signal?.aborted) {
+      return {
+        status: "timeout",
+        finishReason: "timeout",
+        finalResponse: state.finalResponse || "Request cancelled.",
+      };
+    }
 
     // Timeout check
     if (elapsed > state.timeoutMs) {
@@ -73,6 +87,8 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
       maxOutputTokens: 800,
       temperature: 0.1,
       tools: providerTools,
+      signal,
+      deadlineMs,
     });
 
     const decision = parseAgentDecision(response);

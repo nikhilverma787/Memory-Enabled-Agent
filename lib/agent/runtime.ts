@@ -95,12 +95,25 @@ export class AgentRuntime {
     const executionId =
       clientTurnId || `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const thread_id = `${userId}:${sessionId}:${executionId}:${crypto.randomUUID()}`;
+    const deadlineMs = start + timeoutMs;
     const graphConfig = {
       configurable: {
         thread_id,
         userId,
         sessionId,
+        signal: input.signal,
+        deadlineMs,
       },
+      ...(input.signal ? { signal: input.signal } : {}),
+    };
+
+    const emitEvent = (ev: AgentStreamEvent) => {
+      if (input.signal?.aborted || !input.onEvent) return;
+      try {
+        input.onEvent(ev);
+      } catch {
+        // Ignore downstream transport/stream closure errors so agent state isn't corrupted
+      }
     };
 
     const initialState = {
@@ -120,7 +133,7 @@ export class AgentRuntime {
     let finalState: Record<string, unknown> = {};
     try {
       if (input.onEvent) {
-        input.onEvent({ type: "status", stage: "understanding", detail: "Analyzing request..." });
+        emitEvent({ type: "status", stage: "understanding", detail: "Analyzing request..." });
         const stream = await graph.stream(initialState, {
           ...graphConfig,
           streamMode: "updates",
@@ -177,13 +190,13 @@ export class AgentRuntime {
             finalState = { ...finalState, ...update };
 
             if (nodeName === "understand_objective") {
-              input.onEvent({ type: "status", stage: "thinking", detail: "Planning next step..." });
+              emitEvent({ type: "status", stage: "thinking", detail: "Planning next step..." });
             } else if (nodeName === "agent_decision") {
               const decision = update.currentDecision as
                 { type?: string; toolCalls?: Array<{ name: string }> } | undefined;
               if (decision?.type === "tool_call" && decision.toolCalls?.length) {
                 const names = decision.toolCalls.map((tc) => tc.name);
-                input.onEvent({
+                emitEvent({
                   type: "status",
                   stage: "tool_execution",
                   detail: `Running ${names.join(", ")}...`,
@@ -192,8 +205,8 @@ export class AgentRuntime {
             } else if (nodeName === "invoke_tools") {
               const stepNum = mergedSteps.length;
               const tools = (update.toolsUsed as string[]) || [];
-              input.onEvent({ type: "tool", step: stepNum, tools });
-              input.onEvent({
+              emitEvent({ type: "tool", step: stepNum, tools });
+              emitEvent({
                 type: "status",
                 stage: "synthesizing",
                 detail: "Reviewing observations...",
@@ -204,7 +217,7 @@ export class AgentRuntime {
                 // Stream response chunks smoothly for progressive rendering
                 const chunkSize = 48;
                 for (let i = 0; i < text.length; i += chunkSize) {
-                  input.onEvent({ type: "delta", content: text.slice(i, i + chunkSize) });
+                  emitEvent({ type: "delta", content: text.slice(i, i + chunkSize) });
                 }
               }
             }

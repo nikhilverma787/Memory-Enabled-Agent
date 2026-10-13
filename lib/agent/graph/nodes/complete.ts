@@ -5,29 +5,47 @@ import { logger } from "@/lib/observability/logger";
 export function createCompleteTaskNode(router?: LLMRouter) {
   const llmRouter = router || getLLMRouter();
 
-  return async function completeTask(state: AgentStateType): Promise<AgentStateUpdate> {
+  return async function completeTask(
+    state: AgentStateType,
+    config?: { configurable?: { signal?: AbortSignal; deadlineMs?: number } }
+  ): Promise<AgentStateUpdate> {
+    const hasResolvedAnswer =
+      state.currentDecision?.type === "response" ||
+      state.currentDecision?.type === "clarification" ||
+      Boolean(state.finalResponse);
     const isMaxSteps =
       state.status === "max_steps" ||
       state.finishReason === "max_steps" ||
-      state.currentStep >= state.maxSteps;
+      (state.currentStep >= state.maxSteps && !hasResolvedAnswer);
 
-    // If max steps reached, synthesize from observations
-    if (isMaxSteps && (!state.finalResponse || state.finishReason !== "max_steps")) {
+    // If max steps reached WITHOUT a resolved final answer, synthesize from observations
+    if (isMaxSteps && !hasResolvedAnswer) {
       logger.info("Synthesizing final answer after max steps reached");
 
-      const synthesisMessages = [
-        ...state.messages,
-        {
-          role: "user" as const,
-          content:
-            "Maximum execution steps reached. Please synthesize your final response now based on all available observations.",
-        },
-      ];
+      const { compactMessagesForModelBudget, getTokenBudgetConfigForModel } = await import(
+        "@/lib/chat/token-budget"
+      );
+      const synthesisMessages = compactMessagesForModelBudget(
+        [
+          ...state.messages,
+          {
+            role: "user" as const,
+            content:
+              "Maximum execution steps reached. Please synthesize your final response now based on all available observations.",
+          },
+        ],
+        0,
+        getTokenBudgetConfigForModel()
+      );
 
       try {
         const finalGen = await llmRouter.generate({
           messages: synthesisMessages,
           maxOutputTokens: 1000,
+          signal: config?.configurable?.signal,
+          deadlineMs:
+            config?.configurable?.deadlineMs ??
+            (state.startTime ? state.startTime + state.timeoutMs : undefined),
         });
 
         const finalContent = finalGen.content.replace(/^Final Answer:\s*/i, "").trim();

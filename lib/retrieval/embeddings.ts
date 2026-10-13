@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { getEnv } from "@/lib/env";
 import { logger } from "@/lib/observability/logger";
 
@@ -7,12 +8,13 @@ export interface EmbeddingService {
   getModelName?(): string;
 }
 
-// In-memory cache to avoid duplicate embedding calls for unchanged text
+// LRU in-memory cache keyed on exact trimmed content hash
 const embeddingCache = new Map<string, number[]>();
 const MAX_CACHE_SIZE = 1000;
 
 function getCacheKey(model: string, text: string): string {
-  return `${model}:${text.trim().toLowerCase()}`;
+  const hash = crypto.createHash("sha256").update(text.trim()).digest("hex");
+  return `${model}:${hash}`;
 }
 
 export class OpenAIEmbeddingProvider implements EmbeddingService {
@@ -52,15 +54,22 @@ export class OpenAIEmbeddingProvider implements EmbeddingService {
 
     const cacheKey = getCacheKey(this.model, trimmed);
     const cached = embeddingCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU insertion order
+      embeddingCache.delete(cacheKey);
+      embeddingCache.set(cacheKey, cached);
+      return cached;
+    }
 
     try {
+      const timeoutMs = parseInt(process.env.EMBEDDING_TIMEOUT_MS || "10000", 10);
       const res = await fetch(`${this.baseUrl}/embeddings`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${this.apiKey}`,
         },
+        signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
           model: this.model,
           input: trimmed.slice(0, 8000), // OpenAI max input length limit

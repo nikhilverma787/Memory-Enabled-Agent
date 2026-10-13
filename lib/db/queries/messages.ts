@@ -228,6 +228,41 @@ export async function getMessageByTurnId(
   return result.rows[0] || null;
 }
 
+/**
+ * Atomically claims an exclusive in-flight execution lease on an assistant message row.
+ * Prevents duplicate concurrent execution for the same clientTurnId while recovering
+ * cleanly if a previous worker crashed and its lease expired.
+ */
+export async function claimTurnExecutionLease(
+  assistantMessageId: string,
+  leaseSeconds = 90
+): Promise<boolean> {
+  const result = await query<{ id: string }>(
+    `UPDATE public.messages
+     SET status = 'pending',
+         content = '',
+         api_metadata = COALESCE(api_metadata, '{}'::jsonb) || jsonb_build_object(
+           'executionState', 'running',
+           'leaseUntil', (now() + ($2::int * interval '1 second'))::text
+         )
+     WHERE id = $1
+       AND (
+         status = 'failed'
+         OR (
+           status = 'pending'
+           AND (
+             COALESCE(api_metadata->>'executionState', '') != 'running'
+             OR NULLIF(api_metadata->>'leaseUntil', '') IS NULL
+             OR (api_metadata->>'leaseUntil')::timestamptz < now()
+           )
+         )
+       )
+     RETURNING id`,
+    [assistantMessageId, leaseSeconds]
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 export async function getAssistantMessageForTurn(
   sessionId: string,
   userMessageId: string

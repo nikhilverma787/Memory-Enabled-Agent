@@ -93,9 +93,9 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
     expect(duplicateTurn.assistantMessage.id).toBe(saved[1].id);
   });
 
-  it("should safely handle concurrent turns with identical clientTurnId without duplicating turns", async () => {
+  it("should enforce exclusive execution on concurrent turns with identical clientTurnId (409 TURN_IN_PROGRESS)", async () => {
     const turnId = `concurrent-turn-${Date.now()}`;
-    const [res1, res2] = await Promise.all([
+    const settled = await Promise.allSettled([
       executeChatTurn({
         userId,
         sessionId,
@@ -110,16 +110,22 @@ describe("Chat Orchestrator & End-to-End Chat Turn", () => {
       }),
     ]);
 
-    expect(res1.assistantMessage.content).toBeDefined();
-    expect(res2.assistantMessage.content).toBeDefined();
-    expect(res1.userMessage.id).toBe(res2.userMessage.id);
+    const fulfilled = settled.filter((r) => r.status === "fulfilled");
+    const rejected = settled.filter((r) => r.status === "rejected");
 
-    // Verify only 1 turn (1 user + 1 assistant message) was recorded for this turn ID
-    const messages = await query(
+    expect(fulfilled.length).toBe(1);
+    expect(rejected.length).toBe(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      statusCode: 409,
+      code: "TURN_IN_PROGRESS",
+    });
+
+    // Verify only 1 user + 1 assistant turn pair was recorded for this turn ID
+    const userMessages = await query(
       "SELECT * FROM public.messages WHERE session_id = $1 AND client_turn_id = $2",
       [sessionId, turnId]
     );
-    expect(messages.rows.length).toBe(1);
+    expect(userMessages.rows.length).toBe(1);
   });
 
   it("should prevent duplicate current-message context in assembled LLM prompt", async () => {

@@ -38,6 +38,8 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120000);
+  const onAbort = () => controller.abort();
+  req.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     const res = await fetch(targetUrl, {
@@ -74,6 +76,7 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
     }
 
     const resBody = await res.arrayBuffer();
+    req.signal?.removeEventListener("abort", onAbort);
     return new NextResponse(resBody, {
       status: res.status,
       statusText: res.statusText,
@@ -81,6 +84,7 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
     });
   } catch (err: unknown) {
     clearTimeout(timeoutId);
+    req.signal?.removeEventListener("abort", onAbort);
     const errorMsg = err instanceof Error ? err.message : "Proxy request failed";
     return NextResponse.json(
       { error: { message: errorMsg, code: "GATEWAY_TIMEOUT" } },

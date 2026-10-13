@@ -1,5 +1,9 @@
 import { assertSessionOwnership } from "@/lib/auth/permissions";
-import { initializeChatTurnMessages, updateAssistantMessage } from "@/lib/db/queries/messages";
+import {
+  initializeChatTurnMessages,
+  updateAssistantMessage,
+  claimTurnExecutionLease,
+} from "@/lib/db/queries/messages";
 import { indexConversationTurn } from "@/lib/db/queries/conversation-turns";
 import { getSessionForUser, updateSessionForUser, touchSession } from "@/lib/db/queries/sessions";
 import { buildConversationContext, ContextDiagnostics } from "./context-builder";
@@ -7,6 +11,7 @@ import { getAgentRuntime, AgentStreamEvent } from "@/lib/agent/runtime";
 import { AgentStep } from "@/lib/agent/types";
 import { TokenUsage } from "@/lib/llm/types";
 import { ProviderError } from "@/lib/llm/errors";
+import { ApiError } from "@/lib/api/api-error";
 import { enqueueBackgroundJob } from "@/lib/jobs/queue";
 import { triggerAsyncWorker } from "@/lib/jobs/worker";
 import { getEnv } from "@/lib/env";
@@ -16,6 +21,7 @@ export interface ExecuteChatTurnInput {
   sessionId: string;
   clientTurnId: string;
   message: string;
+  signal?: AbortSignal;
   onEvent?: (event: AgentStreamEvent) => void;
 }
 
@@ -45,7 +51,7 @@ export interface ChatTurnOutput {
 }
 
 export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<ChatTurnOutput> {
-  const { userId, sessionId, clientTurnId, message, onEvent } = input;
+  const { userId, sessionId, clientTurnId, message, signal, onEvent } = input;
   const env = getEnv();
   const defaultProvider = env.LLM_PROVIDER || "mock";
   const defaultModel = env.LLM_MODEL || "gpt-4o-mini";
@@ -98,12 +104,13 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     };
   }
 
-  // If retrying a previously failed assistant turn, reset to pending
-  if (existingAssistantMsg.status === "failed") {
-    await updateAssistantMessage(existingAssistantMsg.id, {
-      status: "pending",
-      content: "",
-    });
+  // Atomically acquire an exclusive lease for this in-flight turn so concurrent duplicates return 409
+  const claimedLease = await claimTurnExecutionLease(existingAssistantMsg.id);
+  if (!claimedLease) {
+    throw ApiError.conflict(
+      "This chat turn is already in progress. Please wait or retry shortly.",
+      "TURN_IN_PROGRESS"
+    );
   }
 
   // 4. Build conversation context and run agent inside failure-safe boundary
@@ -126,6 +133,7 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
       clientTurnId,
       message,
       contextMessages,
+      signal,
       onEvent,
     });
 
@@ -139,14 +147,23 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
     }
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : "Failed to generate assistant response";
+    const isCancelled = Boolean(signal?.aborted);
+    const userSafeContent = isCancelled
+      ? "Turn was cancelled before completion."
+      : err instanceof ApiError
+        ? err.message
+        : err instanceof ProviderError
+          ? "AI model service is currently unavailable. Your message has been saved."
+          : "An unexpected error occurred while processing your request.";
     await updateAssistantMessage(existingAssistantMsg.id, {
       status: "failed",
-      content: errMsg,
+      content: userSafeContent,
       provider: defaultProvider,
       model: defaultModel,
       apiMetadata: {
         error: errMsg,
-        finishReason: "error",
+        finishReason: isCancelled ? "cancelled" : "error",
+        executionState: isCancelled ? "cancelled" : "failed",
       },
     });
     // Never index or extract memories for failed turns; rethrow so route returns 400/502
