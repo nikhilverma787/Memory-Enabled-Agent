@@ -17,6 +17,7 @@ export interface Memory {
   expires_at: string | null;
   created_at: string;
   updated_at: string;
+  retrieval_source?: "vector" | "fts";
 }
 
 export interface ListMemoriesOptions {
@@ -81,7 +82,7 @@ export function extractSearchKeywords(text: string): string[] {
   if (!text) return [];
   return text
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
 }
@@ -394,41 +395,33 @@ export async function searchUserMemories(
   if (queryVector) {
     const vectorStr = `[${queryVector.join(",")}]`;
     const res = await query<Memory>(
-      `WITH candidates AS (
-         SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-                confidence, expires_at, created_at, updated_at,
-                (embedding_vec <=> $2::vector) AS dist
-         FROM public.memories
-         WHERE embedding_vec IS NOT NULL
-         ORDER BY embedding_vec <=> $2::vector
-         LIMIT ($3::int * 6)
-       )
-       SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+      `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
               confidence, expires_at, created_at, updated_at,
-              (1 - dist) AS rank
-       FROM candidates
+              (1 - (embedding_vec <=> $2::vector)) AS rank
+       FROM public.memories
        WHERE user_id = $1
          AND status = 'active'
          AND (expires_at IS NULL OR expires_at > now())
+         AND embedding_vec IS NOT NULL
          AND ($5::text IS NULL OR embedding_model IS NULL OR embedding_model = $5)
-         AND dist <= $4
-       ORDER BY rank DESC, confidence DESC, updated_at DESC
+         AND (embedding_vec <=> $2::vector) <= $4
+       ORDER BY (embedding_vec <=> $2::vector) ASC, confidence DESC, updated_at DESC
        LIMIT $3`,
       [userId, vectorStr, limit, maxDistance, currentModel]
     );
 
     if (res.rows.length > 0) {
-      return res.rows;
+      return res.rows.map((r) => ({ ...r, retrieval_source: "vector" as const }));
     }
   }
 
-  // Fallback to Full-Text and keyword search
+  // Fallback to Full-Text and keyword search (both English + simple Unicode tokenization)
   if (keywords.length === 0) {
     return [];
   }
 
   const orQuery = keywords.join(" | ");
-  const params: unknown[] = [userId, orQuery, keywords, limit];
+  const params: unknown[] = [userId, orQuery, keywords, limit, searchTerm.trim()];
 
   const result = await query<Memory>(
     `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
@@ -440,7 +433,7 @@ export async function searchUserMemories(
        AND (expires_at IS NULL OR expires_at > now())
        AND (
          to_tsvector('english', content) @@ to_tsquery('english', $2)
-         OR to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $2)
+         OR to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $5)
          OR EXISTS (
            SELECT 1 FROM unnest($3::text[]) AS kw
            WHERE content ILIKE '%' || kw || '%'
@@ -450,7 +443,7 @@ export async function searchUserMemories(
      LIMIT $4`,
     params
   );
-  return result.rows;
+  return result.rows.map((r) => ({ ...r, retrieval_source: "fts" as const }));
 }
 
 export interface RetrieveMemoriesOptions {
@@ -496,38 +489,53 @@ export async function retrieveRelevantMemoriesForContext(
   if (queryVector) {
     const vectorStr = `[${queryVector.join(",")}]`;
     const vectorRows = await query<Memory & { dist: number }>(
-      `WITH candidates AS (
+      `(
          SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
                 confidence, expires_at, created_at, updated_at,
                 (embedding_vec <=> $2::vector) AS dist
          FROM public.memories
-         WHERE embedding_vec IS NOT NULL
-         ORDER BY embedding_vec <=> $2::vector
-         LIMIT 25
+         WHERE user_id = $1
+           AND status = 'active'
+           AND (expires_at IS NULL OR expires_at > now())
+           AND category = 'global'
+           AND embedding_vec IS NOT NULL
+           AND ($4::text IS NULL OR embedding_model IS NULL OR embedding_model = $4)
+           AND (embedding_vec <=> $2::vector) <= $3
+         ORDER BY (embedding_vec <=> $2::vector) ASC, confidence DESC, updated_at DESC
+         LIMIT $5
        )
-       SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-              confidence, expires_at, created_at, updated_at, dist
-       FROM candidates
-       WHERE user_id = $1
-         AND status = 'active'
-         AND (expires_at IS NULL OR expires_at > now())
-         AND ($4::text IS NULL OR embedding_model IS NULL OR embedding_model = $4)
-         AND dist <= $3
-       ORDER BY dist ASC, confidence DESC, updated_at DESC`,
-      [userId, vectorStr, maxDistance, currentModel]
+       UNION ALL
+       (
+         SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+                confidence, expires_at, created_at, updated_at,
+                (embedding_vec <=> $2::vector) AS dist
+         FROM public.memories
+         WHERE user_id = $1
+           AND status = 'active'
+           AND (expires_at IS NULL OR expires_at > now())
+           AND category = 'contextual'
+           AND embedding_vec IS NOT NULL
+           AND ($4::text IS NULL OR embedding_model IS NULL OR embedding_model = $4)
+           AND (embedding_vec <=> $2::vector) <= $3
+         ORDER BY (embedding_vec <=> $2::vector) ASC, confidence DESC, updated_at DESC
+         LIMIT $6
+       )`,
+      [userId, vectorStr, maxDistance, currentModel, maxGlobal, maxContextual]
     );
 
     for (const row of vectorRows.rows) {
+      const tagged: Memory = { ...row, retrieval_source: "vector" };
       if (row.category === "global" && vectorGlobal.length < maxGlobal) {
-        vectorGlobal.push(row);
+        vectorGlobal.push(tagged);
       } else if (row.category === "contextual" && vectorContextual.length < maxContextual) {
-        vectorContextual.push(row);
+        vectorContextual.push(tagged);
       }
     }
   }
 
   let ftsGlobal: Memory[] = [];
   let ftsContextual: Memory[] = [];
+  const trimmedPrompt = userPrompt.trim();
 
   if (keywords.length > 0) {
     const contextualRes = await query<Memory>(
@@ -541,6 +549,7 @@ export async function retrieveRelevantMemoriesForContext(
          AND category = 'contextual'
          AND (
            to_tsvector('english', content) @@ to_tsquery('english', $2)
+           OR to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $5)
            OR EXISTS (
              SELECT 1 FROM unnest($3::text[]) AS kw
              WHERE content ILIKE '%' || kw || '%'
@@ -548,9 +557,9 @@ export async function retrieveRelevantMemoriesForContext(
          )
        ORDER BY rank DESC, confidence DESC, updated_at DESC, id ASC
        LIMIT $4`,
-      [userId, orQuery, keywords, maxContextual]
+      [userId, orQuery, keywords, maxContextual, trimmedPrompt]
     );
-    ftsContextual = contextualRes.rows;
+    ftsContextual = contextualRes.rows.map((r) => ({ ...r, retrieval_source: "fts" as const }));
 
     const globalRes = await query<Memory>(
       `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
@@ -563,6 +572,7 @@ export async function retrieveRelevantMemoriesForContext(
          AND category = 'global'
          AND (
            to_tsvector('english', content) @@ to_tsquery('english', $2)
+           OR to_tsvector('simple', content) @@ websearch_to_tsquery('simple', $5)
            OR EXISTS (
              SELECT 1 FROM unnest($3::text[]) AS kw
              WHERE content ILIKE '%' || kw || '%'
@@ -570,9 +580,9 @@ export async function retrieveRelevantMemoriesForContext(
          )
        ORDER BY rank DESC, confidence DESC, updated_at DESC, id ASC
        LIMIT $4`,
-      [userId, orQuery, keywords, maxGlobal]
+      [userId, orQuery, keywords, maxGlobal, trimmedPrompt]
     );
-    ftsGlobal = globalRes.rows;
+    ftsGlobal = globalRes.rows.map((r) => ({ ...r, retrieval_source: "fts" as const }));
   }
 
   // Combine vector + FTS results, preserving caps per category and deduplicating

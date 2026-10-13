@@ -137,4 +137,42 @@ describe("Strict User Context Isolation & Cross-Session Retrieval", () => {
     const promptText = JSON.stringify(context);
     expect(promptText).toContain("concise technical bullet points");
   });
+
+  it("prevents multi-tenant vector crowd-out when dozens of other users have closer or identical vectors", async () => {
+    const sharedText = "We use PostgreSQL with pgvector HNSW for database storage";
+    const distractorIds: string[] = [];
+
+    try {
+      // Seed 35 other users with vectors matching the query (exceeds old global candidate cap of 25)
+      for (let i = 0; i < 35; i++) {
+        const uid = `99990000-0000-0000-0000-${String(i).padStart(12, "0")}`;
+        distractorIds.push(uid);
+        await query(
+          "INSERT INTO public.users (id, email) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+          [uid, `tenant_${i}@test.internal`]
+        );
+        await createMemoryForUser(uid, sharedText, { category: "global" });
+      }
+
+      // Alice stores an unrelated wording that shares the same mock vector cluster as the query
+      await createMemoryForUser(aliceUserId, "Database engine preference: postgresql", {
+        category: "global",
+      });
+
+      const memories = await retrieveRelevantMemoriesForContext(aliceUserId, sharedText, {
+        maxGlobal: 3,
+        maxContextual: 3,
+      });
+
+      expect(memories.length).toBeGreaterThan(0);
+      expect(memories.some((m) => m.content.includes("postgresql"))).toBe(true);
+    } finally {
+      if (distractorIds.length > 0) {
+        await query("DELETE FROM public.memories WHERE user_id = ANY($1::uuid[])", [
+          distractorIds,
+        ]);
+        await query("DELETE FROM public.users WHERE id = ANY($1::uuid[])", [distractorIds]);
+      }
+    }
+  });
 });

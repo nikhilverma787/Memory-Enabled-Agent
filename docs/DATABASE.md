@@ -50,4 +50,4 @@ Verified via `npx tsx scripts/explain-and-benchmark.ts` against `pgvector/pgvect
 | 1000 | Native `pgvector` | 11.80 | 11.65 | 12.96 | 15.57 | 153.76x |
 | 1000 | Custom `float8[]` | 1814.99 | 1787.14 | 1959.51 | 2183.27 | 1.0x |
 
-> Note: Production queries in `lib/db/queries/conversation-turns.ts` isolate `ORDER BY ct.embedding_vec <=> $1 LIMIT $k` inside an inner CTE before threshold filtering and metadata tie-breaking so PostgreSQL's planner can use `idx_conversation_turns_hnsw_cosine`.
+> Note: Production vector queries in `lib/db/queries/memories.ts` and `lib/db/queries/conversation-turns.ts` pre-filter strictly by `user_id = $1` (plus `status`, expiry, and `embedding_model`) before distance sorting so multi-tenant volume never crowds out a user's relevant rows from the candidate set. The HNSW benchmark above reflects single-tenant vector scan performance on `pgvector/pgvector:pg16`.

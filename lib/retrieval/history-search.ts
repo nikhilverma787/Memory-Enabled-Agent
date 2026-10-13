@@ -57,7 +57,7 @@ export async function searchUserHistory(
   // 2. Fallback to direct messages table full-text search with single-query exchange reconstruction
   const keywords = trimmed
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3);
 

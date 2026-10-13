@@ -86,7 +86,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
     });
     candidateMemoriesCount = memories.length;
     if (memories.length > 0) {
-      memoryMethod = memories.some((m) => Boolean(m.embedding_model))
+      memoryMethod = memories.some((m) => m.retrieval_source === "vector")
         ? "hybrid_vector_fts"
         : "keyword_fts";
     }
@@ -115,9 +115,11 @@ export async function buildConversationContext(input: BuildContextInput): Promis
     const historical = await searchUserHistory(userId, currentMessage, sessionId, 3);
     candidateHistoryCount = historical.length;
     if (historical.length > 0) {
-      const firstMethod = historical[0].retrievalMethod;
-      crossSessionMethod =
-        firstMethod === "native_vector" || firstMethod === "custom_vector" ? "vector" : "keyword";
+      crossSessionMethod = historical.some(
+        (h) => h.retrievalMethod === "native_vector" || h.retrievalMethod === "custom_vector"
+      )
+        ? "vector"
+        : "keyword";
     }
     for (const h of historical) {
       if (!retrievedSessionIds.includes(h.sessionId)) {

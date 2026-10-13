@@ -198,25 +198,9 @@ export async function searchCrossSessionTurns(
       sessionFilter = `AND ct.session_id != $${params.length}`;
     }
 
-    // 1A. Primary: Native pgvector <=> operator via HNSW-friendly CTE (single sort key in inner query)
+    // 1A. Primary: Native pgvector <=> operator filtered strictly per tenant (prevents multi-tenant crowd-out)
     try {
       const nativeVectorSql = `
-        WITH hnsw_candidates AS (
-          SELECT
-            ct.id,
-            ct.user_id,
-            ct.session_id,
-            ct.user_message_id,
-            ct.assistant_message_id,
-            ct.status,
-            ct.embedding_model,
-            ct.created_at,
-            (ct.embedding_vec <=> $1::float8[]::vector) AS similarity_distance
-          FROM public.conversation_turns ct
-          WHERE ct.embedding_vec IS NOT NULL
-          ORDER BY ct.embedding_vec <=> $1::float8[]::vector
-          LIMIT ($5::int * 8)
-        )
         SELECT
           ct.id AS "turnId",
           ct.session_id AS "sessionId",
@@ -226,16 +210,17 @@ export async function searchCrossSessionTurns(
           um.created_at AS "userCreatedAt",
           am.created_at AS "assistantCreatedAt",
           ct.created_at AS "createdAt",
-          ct.similarity_distance AS "similarityDistance"
-        FROM hnsw_candidates ct
+          (ct.embedding_vec <=> $1::float8[]::vector) AS "similarityDistance"
+        FROM public.conversation_turns ct
         JOIN public.sessions s ON s.id = ct.session_id
         JOIN public.messages um ON um.id = ct.user_message_id
         JOIN public.messages am ON am.id = ct.assistant_message_id
         WHERE ct.user_id = $2
           AND ct.status = 'completed'
+          AND ct.embedding_vec IS NOT NULL
           AND ct.embedding_model = $3
           ${sessionFilter}
-          AND ct.similarity_distance <= $4
+          AND (ct.embedding_vec <=> $1::float8[]::vector) <= $4
         ORDER BY "similarityDistance" ASC, ct.created_at DESC, ct.id ASC
         LIMIT $5
       `;
@@ -286,10 +271,10 @@ export async function searchCrossSessionTurns(
     }
   }
 
-  // 2. Keyword / Full-Text Search Fallback (GIN index-compatible websearch_to_tsquery + to_tsquery)
+  // 2. Keyword / Full-Text Search Fallback (GIN index-compatible English + simple Unicode matching)
   const keywords = trimmed
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 3);
 
@@ -326,6 +311,7 @@ export async function searchCrossSessionTurns(
         AND (
           to_tsvector('english', ct.searchable_content) @@ to_tsquery('english', $2)
           OR to_tsvector('english', ct.searchable_content) @@ websearch_to_tsquery('english', $3)
+          OR to_tsvector('simple', ct.searchable_content) @@ websearch_to_tsquery('simple', $3)
         )
       ORDER BY rank DESC, ct.created_at DESC, ct.id ASC
       LIMIT $4

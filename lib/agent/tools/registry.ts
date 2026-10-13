@@ -457,27 +457,6 @@ export class ToolRegistry {
           });
         }
 
-        // Project isolation guard: if query targets a specific distinct term (e.g. "Alpha", "Beta"), filter matching distinct items
-        const queryWords = query
-          .toLowerCase()
-          .split(/\s+/)
-          .filter((w) => w.length >= 3);
-        const specificTerms = queryWords.filter(
-          (w) => !["project", "using", "uses", "with", "from", "that"].includes(w)
-        );
-        if (specificTerms.length > 0) {
-          const refined = memories.filter((m) =>
-            specificTerms.some(
-              (term) =>
-                m.content.toLowerCase().includes(term) ||
-                (m.key && m.key.toLowerCase().includes(term))
-            )
-          );
-          if (refined.length > 0) {
-            memories = refined;
-          }
-        }
-
         return {
           count: memories.length,
           memories: memories.map((m) => ({
