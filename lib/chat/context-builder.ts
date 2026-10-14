@@ -1,5 +1,6 @@
 import { ChatMessage } from "@/lib/llm/types";
 import { DEFAULT_SYSTEM_PROMPT } from "./prompts";
+import { getSessionForUser } from "@/lib/db/queries/sessions";
 import { retrieveRelevantMemoriesForContext } from "@/lib/db/queries/memories";
 import { searchUserHistory } from "@/lib/retrieval/history-search";
 import { getRecentMessagesForContext } from "@/lib/db/queries/messages";
@@ -137,16 +138,22 @@ export async function buildConversationContext(input: BuildContextInput): Promis
   }
   const historyLatency = Date.now() - startHistory;
 
-  // 3. Fetch recent messages from current session excluding the current user message turn to prevent duplication
+  // 3. Fetch session summary & recent messages excluding the current user turn
   const startRecent = Date.now();
-  const recentDbMessages = await getRecentMessagesForContext(sessionId, 12, excludeMessageId);
+  const [recentDbMessages, sessionMeta] = await Promise.all([
+    getRecentMessagesForContext(sessionId, 12, excludeMessageId),
+    getSessionForUser(userId, sessionId).catch(() => null),
+  ]);
   const recentChatMessages: ChatMessage[] = recentDbMessages.map((m) => ({
     role: m.role as "user" | "assistant",
     content: m.content,
   }));
   const recentLatency = Date.now() - startRecent;
 
-  // 4. Enforce model-aware Token Budget (including agent system instructions and registered tool schemas)
+  // 4. Enforce model-aware Token Budget (including summary, agent instructions, and tool schemas)
+  const baseSystemPrompt = sessionMeta?.summary
+    ? `${DEFAULT_SYSTEM_PROMPT}\n\n### Earlier Session Summary:\n${sessionMeta.summary}`
+    : DEFAULT_SYSTEM_PROMPT;
   const toolRegistry = getToolRegistry();
   const agentInstructionText = buildAgentSystemInstruction(toolRegistry);
   const providerTools = toolRegistry.listTools().map((t) => ({
@@ -166,7 +173,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
   const effectiveTokenConfig = tokenConfig || getTokenBudgetConfigForModel();
 
   const budgeted = enforceTokenBudget(
-    DEFAULT_SYSTEM_PROMPT,
+    baseSystemPrompt,
     memoryStrings,
     historicalStrings,
     recentChatMessages,

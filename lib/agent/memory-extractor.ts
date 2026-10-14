@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { query } from "@/lib/db/client";
 import { getEmbeddingService } from "@/lib/retrieval/embeddings";
 import {
@@ -10,6 +11,19 @@ import { getLLMRouter, LLMRouter } from "@/lib/llm/router";
 import { getEnv } from "@/lib/env";
 
 export const MEMORY_CONFIDENCE_THRESHOLD = 0.7;
+
+const ExtractedFactSchema = z.object({
+  key: z.string().trim().min(1),
+  value: z.string().trim().min(1),
+  category: z.enum(["global", "contextual"]).catch("global"),
+  confidence: z.coerce.number().min(0).max(1),
+  evidence_quote: z.string().optional(),
+  is_correction: z.boolean().optional().default(false),
+});
+
+const ExtractedFactsResponseSchema = z.object({
+  facts: z.array(ExtractedFactSchema),
+});
 
 export interface InlineMemoryExtractionInput {
   userId: string;
@@ -31,6 +45,7 @@ export interface ExtractedMemoryItem {
 
 const CLOSED_MEMORY_KEYS = new Set([
   "pref_database",
+  "pref_cache",
   "pref_programming_language",
   "pref_framework",
   "pref_cloud",
@@ -41,13 +56,26 @@ const CLOSED_MEMORY_KEYS = new Set([
   "user_goal",
 ]);
 
+function isGroundedInUserMessage(userMessage: string, evidenceQuote?: string): boolean {
+  if (!evidenceQuote || !evidenceQuote.trim()) return true;
+  const normalizedUser = userMessage.toLowerCase();
+  const normalizedQuote = evidenceQuote.trim().toLowerCase();
+  if (normalizedUser.includes(normalizedQuote)) return true;
+
+  const quoteWords = normalizedQuote.split(/\s+/).filter((w) => w.length >= 3);
+  if (quoteWords.length === 0) return true;
+  const hits = quoteWords.filter((w) => normalizedUser.includes(w)).length;
+  return hits / quoteWords.length >= 0.6;
+}
+
 /**
  * Structured LLM-based memory extractor with confidence gating (>= 0.70).
  */
 export async function extractFactsWithLLM(
   userMessage: string,
   assistantMessage: string | undefined,
-  router?: LLMRouter
+  router?: LLMRouter,
+  throwOnError = false
 ): Promise<ExtractedMemoryItem[] | null> {
   const trimmed = userMessage.trim();
   if (!trimmed) return [];
@@ -63,7 +91,7 @@ Return ONLY valid JSON matching:
 {
   "facts": [
     {
-      "key": "<one of: pref_database, pref_programming_language, pref_framework, pref_cloud, pref_response_style, pref_editor, project_constraint, user_role, user_goal, or snake_case fact_* >",
+      "key": "<one of: pref_database, pref_cache, pref_programming_language, pref_framework, pref_cloud, pref_response_style, pref_editor, project_constraint, user_role, user_goal, or snake_case suffix for fact_* >",
       "value": "<concise standalone factual statement>",
       "category": "global" | "contextual",
       "confidence": <number 0.0 to 1.0>,
@@ -88,43 +116,41 @@ Only extract durable facts or explicit preferences/corrections. Return {"facts":
     });
 
     const jsonMatch = res.content.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
+    if (!jsonMatch) {
+      throw new Error("LLM memory extraction returned non-JSON response");
+    }
 
-    const parsed = JSON.parse(jsonMatch[0]) as {
-      facts?: Array<{
-        key?: string;
-        value?: string;
-        category?: string;
-        confidence?: number;
-        evidence_quote?: string;
-        is_correction?: boolean;
-      }>;
-    };
-
-    if (!Array.isArray(parsed.facts)) return null;
-
+    const parsed = ExtractedFactsResponseSchema.parse(JSON.parse(jsonMatch[0]));
     const results: ExtractedMemoryItem[] = [];
     for (const f of parsed.facts) {
-      const confidence = typeof f.confidence === "number" ? f.confidence : 0;
-      if (confidence < MEMORY_CONFIDENCE_THRESHOLD) continue;
-      const value = typeof f.value === "string" ? f.value.trim() : "";
-      if (!value) continue;
-      const rawKey = typeof f.key === "string" ? f.key.trim().toLowerCase() : "";
+      if (f.confidence < MEMORY_CONFIDENCE_THRESHOLD) continue;
+      if (!isGroundedInUserMessage(trimmed, f.evidence_quote)) continue;
+
+      const rawKey = f.key.trim().toLowerCase();
+      const normalizedSuffix = rawKey
+        .replace(/^(?:fact_)+/, "")
+        .replace(/[^a-z0-9_]/g, "_")
+        .replace(/^_|_$/g, "")
+        .slice(0, 32);
       const key = CLOSED_MEMORY_KEYS.has(rawKey)
         ? rawKey
-        : `fact_${rawKey.replace(/[^a-z0-9_]/g, "_").slice(0, 32) || "general"}`;
+        : `fact_${normalizedSuffix || "general"}`;
+
       results.push({
-        content: value,
+        content: f.value,
         key,
-        category: f.category === "contextual" ? "contextual" : "global",
-        confidence: Math.max(0, Math.min(1, confidence)),
-        evidenceQuote: typeof f.evidence_quote === "string" ? f.evidence_quote : undefined,
-        isCorrection: Boolean(f.is_correction),
+        category: f.category,
+        confidence: f.confidence,
+        evidenceQuote: f.evidence_quote,
+        isCorrection: f.is_correction,
       });
     }
     return results;
   } catch (err) {
-    logger.warn("LLM memory extraction failed, falling back to heuristic pre-filter", {
+    if (throwOnError) {
+      throw err;
+    }
+    logger.warn("LLM memory extraction failed in best-effort mode, falling back to heuristic", {
       error: String(err),
     });
     return null;
@@ -196,7 +222,10 @@ export function extractDurableFacts(userText: string): ExtractedMemoryItem[] {
 
 function deriveLogicalKey(snippet: string): string {
   const lower = snippet.toLowerCase();
-  if (/\b(postgres|postgresql|mysql|sqlite|mongodb|redis|database|databases|db)\b/.test(lower)) {
+  if (/\b(redis|memcached|valkey)\b/.test(lower)) {
+    return "pref_cache";
+  }
+  if (/\b(postgres|postgresql|mysql|sqlite|mongodb|database|databases|db)\b/.test(lower)) {
     return "pref_database";
   }
   if (/\b(typescript|javascript|python|golang|go|rust|kotlin|java|ruby|language)\b/.test(lower)) {
@@ -224,7 +253,7 @@ export async function extractAndSaveMemoriesInline(
   const { userId, sessionId, userMessage, assistantMessage, router, throwOnError = false } = input;
 
   try {
-    const llmFacts = await extractFactsWithLLM(userMessage, assistantMessage, router);
+    const llmFacts = await extractFactsWithLLM(userMessage, assistantMessage, router, throwOnError);
     const facts = (llmFacts !== null ? llmFacts : extractDurableFacts(userMessage)).filter(
       (f) => f.confidence >= MEMORY_CONFIDENCE_THRESHOLD
     );
@@ -232,6 +261,7 @@ export async function extractAndSaveMemoriesInline(
 
     const embeddingService = getEmbeddingService();
     const expectedDims = embeddingService.getDimensions();
+    const currentModel = embeddingService.getModelName?.() || null;
 
     for (const fact of facts) {
       try {
@@ -241,6 +271,7 @@ export async function extractAndSaveMemoriesInline(
         });
 
         let targetMemoryId: string | null = null;
+        let precomputedVector: number[] | null = null;
 
         if (existingActive.length > 0) {
           if (existingActive[0].content === fact.content) {
@@ -275,31 +306,72 @@ export async function extractAndSaveMemoriesInline(
             continue;
           }
 
-          const created = await createMemoryForUser(userId, fact.content, {
-            category: fact.category,
-            key: fact.key,
-            sourceSessionId: sessionId,
-            confidence: fact.confidence,
-          });
-          targetMemoryId = created.id;
-          logger.info("Created new user memory", {
-            userId,
-            key: fact.key,
-            memoryId: created.id,
-            confidence: fact.confidence,
-          });
+          // Semantic near-duplicate deduplication for free-form fact_* keys (dist <= 0.15)
+          if (fact.key.startsWith("fact_")) {
+            try {
+              const candidateVec = await embeddingService.generateEmbedding(fact.content);
+              if (candidateVec && candidateVec.length === expectedDims) {
+                precomputedVector = candidateVec;
+                const vectorStr = `[${candidateVec.join(",")}]`;
+                const dupRes = await query<{ id: string; content: string }>(
+                  `SELECT id, content
+                   FROM public.memories
+                   WHERE user_id = $1
+                     AND status = 'active'
+                     AND embedding_vec IS NOT NULL
+                     AND ($3::text IS NULL OR embedding_model IS NULL OR embedding_model = $3)
+                     AND (embedding_vec <=> $2::vector) <= 0.15
+                   ORDER BY (embedding_vec <=> $2::vector) ASC
+                   LIMIT 1`,
+                  [userId, vectorStr, currentModel]
+                );
+                if (dupRes.rows.length > 0) {
+                  if (dupRes.rows[0].content === fact.content) continue;
+                  const supersededDup = await supersedeMemoryForUser(
+                    userId,
+                    dupRes.rows[0].id,
+                    fact.content,
+                    fact.category,
+                    fact.key,
+                    fact.confidence
+                  );
+                  if (supersededDup) {
+                    targetMemoryId = supersededDup.id;
+                  }
+                }
+              }
+            } catch {
+              // Non-fatal semantic dedup check
+            }
+          }
+
+          if (!targetMemoryId) {
+            const created = await createMemoryForUser(userId, fact.content, {
+              category: fact.category,
+              key: fact.key,
+              sourceSessionId: sessionId,
+              confidence: fact.confidence,
+            });
+            targetMemoryId = created.id;
+            logger.info("Created new user memory", {
+              userId,
+              key: fact.key,
+              memoryId: created.id,
+              confidence: fact.confidence,
+            });
+          }
         }
 
         if (targetMemoryId) {
           try {
-            const vector = await embeddingService.generateEmbedding(fact.content);
+            const vector = precomputedVector || (await embeddingService.generateEmbedding(fact.content));
             if (vector && vector.length === expectedDims) {
               const vectorStr = `[${vector.join(",")}]`;
               await query(
                 `UPDATE public.memories
                  SET embedding = $2, embedding_vec = $3::vector, embedding_model = $4, updated_at = now()
                  WHERE id = $1`,
-                [targetMemoryId, vector, vectorStr, embeddingService.getModelName?.() || null]
+                [targetMemoryId, vector, vectorStr, currentModel]
               );
             }
           } catch (embedErr) {

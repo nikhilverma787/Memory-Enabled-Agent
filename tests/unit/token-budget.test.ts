@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { enforceTokenBudget, estimateTokens } from "@/lib/chat/token-budget";
+import {
+  enforceTokenBudget,
+  estimateTokens,
+  compactMessagesForModelBudget,
+  getModelContextWindow,
+} from "@/lib/chat/token-budget";
 import { ChatMessage } from "@/lib/llm/types";
 
 describe("Token Budget Enforcement", () => {
@@ -77,5 +82,32 @@ describe("Token Budget Enforcement", () => {
         safetyMarginTokens: 100,
       })
     ).toThrow(/too large/);
+  });
+
+  it("M-6: role-aware compaction preserves latest user question and maps Gemini 2.5/3 to 1M context", () => {
+    expect(getModelContextWindow("gemini-3.5-flash-lite")).toBe(1048576);
+    expect(getModelContextWindow("gemini-2.5-flash")).toBe(1048576);
+
+    const msgs: ChatMessage[] = [
+      { role: "system", content: "SYS" },
+      { role: "user", content: "Old question " + "lorem ipsum dolor ".repeat(60) },
+      { role: "assistant", content: "Old reply " + "lorem ipsum dolor ".repeat(60) },
+      { role: "user", content: "LATEST_USER_QUESTION_MUST_STAY" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "c1", type: "function", function: { name: "search", arguments: "{}" } }],
+      },
+      { role: "tool", tool_call_id: "c1", content: "Tool observation payload ".repeat(120) },
+    ];
+
+    const compacted = compactMessagesForModelBudget(msgs, 50, {
+      maxContextTokens: 600,
+      reservedOutputTokens: 100,
+      safetyMarginTokens: 50,
+    });
+
+    expect(compacted.some((m) => m.content === "LATEST_USER_QUESTION_MUST_STAY")).toBe(true);
+    expect(compacted[0].role).toBe("system");
   });
 });

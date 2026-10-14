@@ -1,6 +1,10 @@
 import { query } from "@/lib/db/client";
 
-export type BackgroundJobType = "memory_extraction" | "turn_indexing" | "memory_indexing";
+export type BackgroundJobType =
+  | "memory_extraction"
+  | "turn_indexing"
+  | "memory_indexing"
+  | "session_summarization";
 export type BackgroundJobStatus = "pending" | "processing" | "completed" | "failed";
 
 export interface BackgroundJob<T = Record<string, unknown>> {
@@ -158,6 +162,20 @@ export async function markJobFailed(
  * Recovers jobs stuck in 'processing' state beyond lease timeout (e.g. worker crashed).
  */
 export async function recoverStaleJobs(staleMinutes = 5): Promise<number> {
+  // Dead-letter stale jobs that already exhausted max_retries
+  await query(
+    `UPDATE public.background_jobs
+     SET status = 'failed',
+         last_error = 'Lease expired after exhausting max_retries',
+         locked_at = null,
+         locked_by = null,
+         updated_at = now()
+     WHERE status = 'processing'
+       AND (locked_at < now() - ($1 || ' minutes')::interval OR (locked_at IS NULL AND updated_at < now() - ($1 || ' minutes')::interval))
+       AND retry_count >= max_retries`,
+    [staleMinutes]
+  );
+
   const res = await query(
     `UPDATE public.background_jobs
      SET status = 'pending',

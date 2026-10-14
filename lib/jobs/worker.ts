@@ -98,6 +98,99 @@ export class BackgroundWorker {
         break;
       }
 
+      case "session_summarization": {
+        const payload = job.payload as { sessionId: string };
+        if (!payload.sessionId) {
+          throw new Error("Missing sessionId in session_summarization payload");
+        }
+
+        const sessRes = await query<{
+          id: string;
+          summary: string | null;
+          summary_through_message_id: string | null;
+        }>(
+          `SELECT id, summary, summary_through_message_id
+           FROM public.sessions
+           WHERE id = $1 AND user_id = $2`,
+          [payload.sessionId, job.user_id]
+        );
+        const sess = sessRes.rows[0];
+        if (!sess) break;
+
+        // Keep newest 12 messages verbatim; summarize everything older than those 12
+        const olderMsgs = await query<{
+          id: string;
+          role: string;
+          content: string;
+          created_at: string;
+        }>(
+          `WITH recent_tail AS (
+             SELECT id FROM public.messages
+             WHERE session_id = $1 AND status = 'completed'
+             ORDER BY created_at DESC, id DESC
+             LIMIT 12
+           )
+           SELECT m.id, m.role, m.content, m.created_at
+           FROM public.messages m
+           WHERE m.session_id = $1
+             AND m.status = 'completed'
+             AND NOT EXISTS (SELECT 1 FROM recent_tail rt WHERE rt.id = m.id)
+             AND (
+               $2::uuid IS NULL
+               OR m.created_at > COALESCE(
+                 (SELECT created_at FROM public.messages WHERE id = $2::uuid),
+                 '-infinity'::timestamptz
+               )
+             )
+           ORDER BY m.created_at ASC, m.id ASC`,
+          [payload.sessionId, sess.summary_through_message_id]
+        );
+
+        if (olderMsgs.rows.length < 4) break;
+
+        const transcript = olderMsgs.rows
+          .map((m) => `${m.role}: ${m.content.slice(0, 400)}`)
+          .join("\n")
+          .slice(0, 4000);
+        const lastSummarizedId = olderMsgs.rows[olderMsgs.rows.length - 1].id;
+
+        const { getEnv } = await import("@/lib/env");
+        const { getLLMRouter } = await import("@/lib/llm/router");
+        let summaryText = "";
+        if (getEnv().LLM_PROVIDER === "mock") {
+          summaryText = [sess.summary, `Summarized ${olderMsgs.rows.length} earlier messages.`]
+            .filter(Boolean)
+            .join(" ");
+        } else {
+          const gen = await getLLMRouter().generate({
+            messages: [
+              {
+                role: "system",
+                content:
+                  "Update a concise factual rolling summary of this conversation segment for long-term session context. Preserve decisions, names, constraints, and open items under 180 words.",
+              },
+              {
+                role: "user",
+                content: `${sess.summary ? `Prior summary:\n${sess.summary}\n\n` : ""}New messages:\n${transcript}`,
+              },
+            ],
+            temperature: 0,
+            maxOutputTokens: 300,
+          });
+          summaryText = gen.content.trim();
+        }
+
+        if (summaryText) {
+          await query(
+            `UPDATE public.sessions
+             SET summary = $2, summary_through_message_id = $3, updated_at = now()
+             WHERE id = $1`,
+            [payload.sessionId, summaryText, lastSummarizedId]
+          );
+        }
+        break;
+      }
+
       default:
         throw new Error(`Unknown job type: ${(job as BackgroundJob).job_type}`);
     }

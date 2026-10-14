@@ -228,6 +228,15 @@ export async function executeChatTurn(input: ExecuteChatTurnInput): Promise<Chat
       // Non-fatal if enqueueing background task encounters error
     });
 
+  // 7b. Trigger rolling session summarization when unsummarized history grows beyond 14 completed messages
+  enqueueBackgroundJob(
+    userId,
+    "session_summarization",
+    { sessionId },
+    0,
+    `sess-sum-${sessionId}-${userMessageRecord.id}`
+  ).catch(() => {});
+
   // 8. Auto-generate title if session is still "New chat"
   if (currentSession && currentSession.title === "New chat") {
     const rawTitle = message

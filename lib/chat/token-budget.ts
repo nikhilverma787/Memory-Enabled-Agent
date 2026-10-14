@@ -1,6 +1,7 @@
 import { getEncoding, type Tiktoken } from "js-tiktoken";
 import { ChatMessage } from "@/lib/llm/types";
 import { ApiError } from "@/lib/api/api-error";
+import { logger } from "@/lib/observability/logger";
 
 let cachedEncoding: Tiktoken | null = null;
 let encodingLoadFailed = false;
@@ -26,14 +27,16 @@ export interface TokenBudgetConfig {
 }
 
 const MODEL_CONTEXT_WINDOWS: Array<{ match: RegExp; contextTokens: number }> = [
-  { match: /claude-3|claude-sonnet-4|claude-opus-4/i, contextTokens: 200000 },
-  { match: /gemini-2\.|gemini-1\.5/i, contextTokens: 128000 },
-  { match: /gpt-4o|gpt-4\.1|o1|o3|o4/i, contextTokens: 128000 },
+  { match: /gemini-2\.|gemini-3\.|gemini-1\.5/i, contextTokens: 1048576 },
+  { match: /claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-.*-4-/i, contextTokens: 200000 },
+  { match: /gpt-4o|gpt-4\.1|gpt-5|o1|o3|o4/i, contextTokens: 128000 },
   { match: /gpt-4-turbo/i, contextTokens: 128000 },
   { match: /gpt-3\.5/i, contextTokens: 16385 },
   { match: /llama3|llama-3|qwen|mistral/i, contextTokens: 32768 },
   { match: /mock/i, contextTokens: 16384 },
 ];
+
+const warnedFallbackModels = new Set<string>();
 
 export function getModelContextWindow(model?: string): number {
   const override = process.env.LLM_CONTEXT_WINDOW
@@ -47,6 +50,12 @@ export function getModelContextWindow(model?: string): number {
     if (entry.match.test(modelName)) {
       return entry.contextTokens;
     }
+  }
+  if (!warnedFallbackModels.has(modelName)) {
+    warnedFallbackModels.add(modelName);
+    logger.warn("Unknown model context window; using conservative 16384-token default", {
+      model: modelName,
+    });
   }
   return 16384;
 }
@@ -229,7 +238,7 @@ export function enforceTokenBudget(
 /**
  * Re-checks total message + tool schema budget during multi-step agent loops.
  * Summarizes/truncates older tool observations while preserving system prompt, latest user turn,
- * and most recent step observations so multi-step runs cannot overflow the model context window.
+ * and most recent step observations by role so multi-step runs cannot drop the user's question.
  */
 export function compactMessagesForModelBudget(
   messages: ChatMessage[],
@@ -245,10 +254,31 @@ export function compactMessagesForModelBudget(
 
   const compacted = messages.map((m) => ({ ...m }));
 
-  // Pass 1: Truncate older tool observations (keep the last 2 messages intact)
-  const protectTailCount = 2;
-  for (let i = 0; i < compacted.length - protectTailCount; i++) {
+  // Identify role-protected messages: all system prompts and the latest non-observation user turn
+  let latestUserIdx = -1;
+  for (let i = compacted.length - 1; i >= 0; i--) {
+    if (compacted[i].role === "user" && !compacted[i].content.startsWith("Observation:")) {
+      latestUserIdx = i;
+      break;
+    }
+  }
+
+  // Pass 1: Truncate older tool observations (preserve the latest tail observation first)
+  const latestToolIdx = (() => {
+    for (let i = compacted.length - 1; i >= 0; i--) {
+      if (
+        compacted[i].role === "tool" ||
+        (compacted[i].role === "user" && compacted[i].content.startsWith("Observation:"))
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  })();
+
+  for (let i = 0; i < compacted.length; i++) {
     if (estimateMessagesTokens(compacted) <= allowedTokens) break;
+    if (i === latestToolIdx || i === latestUserIdx) continue;
     const msg = compacted[i];
     const isToolObservation =
       msg.role === "tool" || (msg.role === "user" && msg.content.startsWith("Observation:"));
@@ -257,21 +287,38 @@ export function compactMessagesForModelBudget(
     }
   }
 
-  // Pass 2: Drop oldest non-system history messages if still over budget
+  // Pass 2: Drop oldest non-system history turns BEFORE the protected latest user message
   let idx = 0;
-  while (
-    estimateMessagesTokens(compacted) > allowedTokens &&
-    idx < compacted.length - protectTailCount
-  ) {
-    if (compacted[idx].role === "system") {
+  while (estimateMessagesTokens(compacted) > allowedTokens && idx < compacted.length) {
+    const msg = compacted[idx];
+    const isProtectedUser =
+      msg.role === "user" &&
+      !msg.content.startsWith("Observation:") &&
+      idx === latestUserIdx;
+    if (msg.role === "system" || isProtectedUser || idx >= latestUserIdx) {
       idx++;
       continue;
     }
     // Never remove an assistant tool_call without removing its matching tool messages
     const removed = compacted.splice(idx, 1)[0];
+    if (idx < latestUserIdx) latestUserIdx--;
     if (removed.tool_calls && removed.tool_calls.length > 0) {
       while (idx < compacted.length && compacted[idx].role === "tool") {
         compacted.splice(idx, 1);
+        if (idx < latestUserIdx) latestUserIdx--;
+      }
+    }
+  }
+
+  // Pass 3: If STILL over budget (e.g. an oversized latest tool observation), shrink tail observations safely
+  if (estimateMessagesTokens(compacted) > allowedTokens) {
+    for (let i = compacted.length - 1; i >= 0; i--) {
+      if (estimateMessagesTokens(compacted) <= allowedTokens) break;
+      const msg = compacted[i];
+      const isToolObservation =
+        msg.role === "tool" || (msg.role === "user" && msg.content.startsWith("Observation:"));
+      if (isToolObservation && msg.content.length > 260) {
+        msg.content = `${msg.content.slice(0, 240)}\n[... Observation truncated to fit model token budget ...]`;
       }
     }
   }

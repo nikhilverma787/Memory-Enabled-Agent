@@ -130,7 +130,13 @@ describe("H-10 & M-3: Chat Turn Atomicity & Provider Failure Handling", () => {
     expect(result.assistantMessage.id).toBe("a-1");
     expect(result.assistantMessage.status).toBe("completed");
     expect(mockIndexConversationTurn).toHaveBeenCalledTimes(1);
-    expect(mockEnqueueBackgroundJob).toHaveBeenCalledTimes(1);
+    expect(mockEnqueueBackgroundJob).toHaveBeenCalledWith(
+      "user-1",
+      "memory_extraction",
+      expect.objectContaining({ sessionId: "sess-1" }),
+      0,
+      expect.any(String)
+    );
   });
 
   it("rejects duplicate concurrent in-flight turn when execution lease is already held", async () => {
