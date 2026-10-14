@@ -3,6 +3,7 @@ import { headers, cookies } from "next/headers";
 import crypto from "crypto";
 import { getEnv } from "@/lib/env";
 import { AuthUser, AuthenticationError } from "./types";
+import { ApiError } from "@/lib/api/api-error";
 import { query } from "@/lib/db/client";
 
 function getSessionSecret(): string {
@@ -87,19 +88,97 @@ export async function revokeSessionToken(token: string): Promise<void> {
   );
 }
 
-export async function requireUser(req?: Request | NextRequest): Promise<AuthUser> {
+export interface RequireUserOptions {
+  allowBearer?: boolean;
+}
+
+function getAllowedAppOrigins(): Set<string> {
+  const env = getEnv();
+  const raw = [
+    ...(env.CORS_ALLOWED_ORIGINS || "").split(","),
+    env.NEXT_PUBLIC_APP_URL,
+    env.NEXT_PUBLIC_API_URL,
+    "http://localhost:3001",
+    "http://localhost:3000",
+  ];
+  const allowed = new Set<string>();
+  for (const item of raw) {
+    const trimmed = (item || "").trim();
+    if (!trimmed) continue;
+    try {
+      allowed.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed env entries
+    }
+  }
+  return allowed;
+}
+
+function assertSameOriginRequest(req: Request): void {
+  const allowedOrigins = getAllowedAppOrigins();
+  const origin = req.headers.get("origin");
+  const referer = req.headers.get("referer");
+
+  let requestOrigin: string | null = null;
+  if (origin) {
+    requestOrigin = origin.trim();
+  } else if (referer) {
+    try {
+      requestOrigin = new URL(referer).origin;
+    } catch {
+      requestOrigin = null;
+    }
+  }
+
+  if (!requestOrigin || !allowedOrigins.has(requestOrigin)) {
+    throw ApiError.forbidden(
+      "Cross-origin or missing Origin header is not permitted for approval actions.",
+      "SAME_ORIGIN_REQUIRED"
+    );
+  }
+}
+
+export async function requireUser(
+  req?: Request | NextRequest,
+  options: RequireUserOptions = {}
+): Promise<AuthUser> {
+  const { allowBearer = true } = options;
   const env = getEnv();
   let token: string | null = null;
 
-  // Extract from Authorization header if present
+  // Extract from Authorization header if allowed & present
   if (req) {
     const authHeader = req.headers.get("authorization");
     if (authHeader?.startsWith("Bearer ")) {
+      if (!allowBearer) {
+        throw ApiError.forbidden(
+          "Interactive cookie session required; Bearer tokens are not accepted here.",
+          "INTERACTIVE_SESSION_REQUIRED"
+        );
+      }
       token = authHeader.substring(7).trim();
     }
   }
 
-  // If no auth header, extract from cookies
+  // Extract from Request Cookie header directly when next/headers cookies() isn't bound
+  if (!token && req) {
+    const cookieHeader = req.headers.get("cookie");
+    if (cookieHeader) {
+      for (const pair of cookieHeader.split(";")) {
+        const idx = pair.indexOf("=");
+        if (idx > 0) {
+          const name = pair.slice(0, idx).trim();
+          const val = pair.slice(idx + 1).trim();
+          if ((name === "sb-access-token" || name === "session_token") && val) {
+            token = decodeURIComponent(val);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // If no auth header/cookie header, extract from Next.js cookies()
   if (!token) {
     try {
       const cookieStore = await cookies();
@@ -117,13 +196,13 @@ export async function requireUser(req?: Request | NextRequest): Promise<AuthUser
     try {
       const headerList = await headers();
       const authHeader = headerList.get("authorization");
-      if (authHeader?.startsWith("Bearer ")) {
+      if (allowBearer && authHeader?.startsWith("Bearer ")) {
         token = authHeader.substring(7).trim();
       }
       // Or check custom test header (STRICTLY allowed in test environment only)
       const testUserId = headerList.get("x-test-user-id");
       const testUserEmail = headerList.get("x-test-user-email");
-      if (testUserId && process.env.NODE_ENV === "test") {
+      if (allowBearer && testUserId && process.env.NODE_ENV === "test") {
         return {
           id: testUserId,
           email: testUserEmail || `${testUserId}@example.com`,
@@ -200,6 +279,21 @@ export async function requireUser(req?: Request | NextRequest): Promise<AuthUser
     email: sessionClaims.email,
     displayName: sessionClaims.email.split("@")[0],
   };
+}
+
+/**
+ * Interactive session guard for sensitive human-in-the-loop operations (approve/reject).
+ * Rejects Bearer tokens (used by MCP/programmatic clients) and enforces same-origin requests.
+ */
+export async function requireInteractiveUser(req: Request | NextRequest): Promise<AuthUser> {
+  if (req.headers.get("authorization")) {
+    throw ApiError.forbidden(
+      "Human-in-the-loop approvals require an interactive browser session; Bearer tokens are not permitted.",
+      "INTERACTIVE_SESSION_REQUIRED"
+    );
+  }
+  assertSameOriginRequest(req);
+  return requireUser(req, { allowBearer: false });
 }
 
 export async function ensureUserRecord(user: AuthUser): Promise<void> {

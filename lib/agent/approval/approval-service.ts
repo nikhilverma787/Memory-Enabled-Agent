@@ -6,7 +6,7 @@ import {
   PendingActionPayload,
   PendingActionStatus,
 } from "@/lib/integrations/gmail/gmail-types";
-import { gmailService } from "@/lib/integrations/gmail/gmail-service";
+import { gmailService, GmailApiError } from "@/lib/integrations/gmail/gmail-service";
 import { logger } from "@/lib/observability/logger";
 
 export interface CreateActionInput {
@@ -190,15 +190,35 @@ export class ApprovalService {
 
       if (action.action_type === "gmail_send_email") {
         const sendPayload = action.payload;
-        const sendRes = await gmailService.sendEmail(userId, {
-          to: sendPayload.to,
-          subject: sendPayload.subject,
-          body: sendPayload.body,
-          cc: sendPayload.cc,
-          bcc: sendPayload.bcc,
-          threadId: sendPayload.threadId,
-        });
-        executionResult = sendRes;
+        if (sendPayload.draftId && sendPayload.draftId !== "draft-preview") {
+          try {
+            executionResult = await gmailService.sendDraft(userId, String(sendPayload.draftId));
+          } catch (draftErr) {
+            const isDraftMissing =
+              (draftErr instanceof GmailApiError && draftErr.statusCode === 404) ||
+              (draftErr instanceof Error && draftErr.message.includes("(404)"));
+            if (!isDraftMissing) {
+              throw draftErr;
+            }
+            executionResult = await gmailService.sendEmail(userId, {
+              to: sendPayload.to,
+              subject: sendPayload.subject,
+              body: sendPayload.body,
+              cc: sendPayload.cc,
+              bcc: sendPayload.bcc,
+              threadId: sendPayload.threadId,
+            });
+          }
+        } else {
+          executionResult = await gmailService.sendEmail(userId, {
+            to: sendPayload.to,
+            subject: sendPayload.subject,
+            body: sendPayload.body,
+            cc: sendPayload.cc,
+            bcc: sendPayload.bcc,
+            threadId: sendPayload.threadId,
+          });
+        }
       } else if (action.action_type === "gmail_trash_email") {
         const messageId = String(action.payload.messageId || "");
         await gmailService.trashMessage(userId, messageId);
@@ -211,6 +231,33 @@ export class ApprovalService {
         const draftId = String(action.payload.draftId || "");
         const success = await gmailService.deleteDraft(userId, draftId);
         executionResult = { success, draftId, status: "deleted" };
+      } else if (action.action_type === "manage_memory_mutation") {
+        const { memoryService } = await import("@/lib/modules/memories/memory.service");
+        const memAction = String(action.payload.action || "");
+        if (memAction === "create") {
+          const memRes = await memoryService.createMemory(
+            userId,
+            {
+              content: String(action.payload.content || ""),
+              category: action.payload.category === "contextual" ? "contextual" : "global",
+              key: action.payload.key ? String(action.payload.key) : null,
+              sourceSessionId: action.session_id || undefined,
+              supersede: Boolean(action.payload.supersede),
+            },
+            Boolean(action.payload.supersede)
+          );
+          executionResult = { success: true, memoryId: memRes.memory.id, action: "create" };
+        } else if (memAction === "delete") {
+          const deleted = await memoryService.deleteMemory(
+            userId,
+            String(action.payload.memoryId || "")
+          );
+          executionResult = { success: deleted, action: "delete" };
+        } else {
+          throw new Error(`Unsupported memory approval operation: ${memAction}`);
+        }
+      } else {
+        throw new Error(`Unsupported pending action type: ${action.action_type}`);
       }
 
       // 3. Success state transition: SENDING -> SENT
@@ -234,9 +281,11 @@ export class ApprovalService {
       const errorMsg = err instanceof Error ? err.message : String(err);
       logger.error("Failed executing approved action", { actionId, userId, error: errorMsg });
 
-      // If uncertain outcome (e.g. timeout or 5xx from Gmail), mark UNKNOWN to prevent duplicate re-sends
+      // If uncertain outcome (5xx, 408, or network abort/timeout), mark UNKNOWN to prevent duplicate sends
       const isUncertain =
-        errorMsg.includes("timeout") || errorMsg.includes("503") || errorMsg.includes("504");
+        err instanceof GmailApiError
+          ? err.statusCode >= 500 || err.statusCode === 408
+          : errorMsg.toLowerCase().includes("timeout") || errorMsg.toLowerCase().includes("abort");
       const nextStatus = isUncertain ? "unknown" : "failed";
 
       await query(
@@ -253,6 +302,25 @@ export class ApprovalService {
 
       return { status: nextStatus, error: errorMsg };
     }
+  }
+
+  /**
+   * Cancels superseded waiting_for_approval send actions tied to a draftId when updated.
+   */
+  async supersedeDraftPendingActions(userId: string, draftId: string): Promise<number> {
+    const res = await query<{ id: string }>(
+      `UPDATE public.pending_actions
+       SET status = 'cancelled',
+           error_message = 'Superseded by updated draft content',
+           updated_at = now()
+       WHERE user_id = $1
+         AND action_type = 'gmail_send_email'
+         AND status = 'waiting_for_approval'
+         AND payload->>'draftId' = $2
+       RETURNING id`,
+      [userId, draftId]
+    );
+    return res.rowCount ?? 0;
   }
 
   /**

@@ -13,6 +13,19 @@ import { logger } from "@/lib/observability/logger";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 
+export class GmailApiError extends Error {
+  public readonly statusCode: number;
+  public readonly endpoint: string;
+
+  constructor(statusCode: number, endpoint: string, body: string) {
+    super(`Gmail API request failed (${statusCode}): ${body}`);
+    this.name = "GmailApiError";
+    this.statusCode = statusCode;
+    this.endpoint = endpoint;
+    Object.setPrototypeOf(this, GmailApiError.prototype);
+  }
+}
+
 /**
  * Builds an RFC 2822 formatted raw email string encoded as base64url
  */
@@ -68,7 +81,7 @@ export class GmailService {
     if (!res.ok) {
       const errText = await res.text();
       logger.error("Gmail API error", { status: res.status, endpoint, error: errText });
-      throw new Error(`Gmail API request failed (${res.status}): ${errText}`);
+      throw new GmailApiError(res.status, endpoint, errText);
     }
 
     if (res.status === 204) {
@@ -294,6 +307,7 @@ export class GmailService {
   }
 
   private isNotFoundError(err: unknown): boolean {
+    if (err instanceof GmailApiError) return err.statusCode === 404;
     return err instanceof Error && err.message.includes("Gmail API request failed (404)");
   }
 
@@ -401,6 +415,38 @@ export class GmailService {
   }
 
   /**
+   * Sends an existing Gmail draft via `POST /drafts/send` so Gmail dispatches the message
+   * and consumes the draft cleanly without leaving an orphan draft behind.
+   */
+  async sendDraft(
+    userId: string,
+    draftId: string
+  ): Promise<{ messageId: string; threadId: string; labelIds: string[] }> {
+    const resolved = await this.resolveDraftId(userId, draftId);
+    const targetDraftId = resolved?.draftId || draftId;
+    const res = await this.fetchGmail<{
+      id: string;
+      threadId: string;
+      labelIds?: string[];
+    }>(userId, "/drafts/send", {
+      method: "POST",
+      body: JSON.stringify({ id: targetDraftId }),
+    });
+
+    logger.info("Draft successfully sent via Gmail API", {
+      userId,
+      draftId: targetDraftId,
+      messageId: res.id,
+    });
+
+    return {
+      messageId: res.id,
+      threadId: res.threadId,
+      labelIds: res.labelIds || ["SENT"],
+    };
+  }
+
+  /**
    * Sends an email directly via Gmail API.
    * Note: Application code MUST route through ApprovalService before invoking this!
    */
@@ -494,6 +540,7 @@ export class GmailService {
   private handleMockRequest<T>(endpoint: string, options: RequestInit): T {
     if (
       endpoint.includes("/messages/send") ||
+      endpoint.includes("/drafts/send") ||
       (options.method === "POST" && endpoint.includes("/send"))
     ) {
       return {

@@ -54,6 +54,10 @@ export const AgentStateAnnotation = Annotation.Root({
     reducer: (x, y) => (typeof y === "boolean" ? y : x),
     default: () => true,
   }),
+  taintedByUntrustedData: Annotation<boolean>({
+    reducer: (prev, next) => Boolean(prev || next),
+    default: () => false,
+  }),
   steps: Annotation<AgentStep[]>({
     reducer: (prev, next) => (next ? prev.concat(next) : prev),
     default: () => [],

@@ -8,7 +8,14 @@ export interface ToolExecutionContext {
   clientTurnId?: string;
   messageId?: string;
   approvedActionId?: string;
+  tainted?: boolean;
   signal?: AbortSignal;
+}
+
+export interface PreparedApprovalResult {
+  args?: Record<string, unknown>;
+  preview?: { to?: string; subject?: string; body?: string };
+  rejectError?: string;
 }
 
 export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unknown> {
@@ -22,8 +29,14 @@ export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unkno
   validationSchema?: z.ZodType<TArgs>;
   requiresAuth?: boolean;
   requiresApproval?: boolean;
+  isApprovalRequired?: (context: ToolExecutionContext, args: TArgs) => boolean;
+  prepareApproval?: (
+    context: ToolExecutionContext,
+    args: TArgs
+  ) => Promise<PreparedApprovalResult>;
   approvalActionType?: string;
   isReadOnly?: boolean;
+  readsUntrustedContent?: boolean;
   handler: (context: ToolExecutionContext, args: TArgs) => Promise<TResult>;
 }
 

@@ -165,6 +165,7 @@ export class ToolRegistry {
       description:
         "Performs cross-session semantic vector and keyword search across past conversation turns.",
       isReadOnly: true,
+      readsUntrustedContent: true,
       inputSchema: {
         type: "object",
         properties: {
@@ -250,6 +251,20 @@ export class ToolRegistry {
       name: "manage_memory",
       description:
         "Create, update/supersede, or delete a specific long-term memory entry by logical key or memoryId (or list exact keys). Prefer retrieve_memories when recalling stored user preferences or searching memory.",
+      approvalActionType: "manage_memory_mutation",
+      isApprovalRequired: (ctx, args) =>
+        Boolean(ctx.tainted && (args.action === "create" || args.action === "delete")),
+      prepareApproval: async (_ctx, args) => ({
+        args,
+        preview: {
+          to: "long-term-memory",
+          subject: `Memory ${String(args.action || "mutation")}${args.key ? ` (${String(args.key)})` : ""}`,
+          body:
+            typeof args.content === "string"
+              ? args.content
+              : `Delete memory ID: ${String(args.memoryId || "")}`,
+        },
+      }),
       inputSchema: {
         type: "object",
         properties: {

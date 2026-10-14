@@ -230,18 +230,19 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       const data = draftResult.result as {
         status: string;
         actionId: string;
-        contentHash: string;
+        contentHash?: string;
         preview: { to: string; subject: string; body: string };
       };
 
       expect(data.status).toBe("waiting_for_approval");
       expect(data.actionId).toBeDefined();
-      expect(data.contentHash).toBeDefined();
+      expect(data.contentHash).toBeUndefined();
       expect(data.preview.to).toBe("alex@example.com");
 
-      // Verify pending_actions record in database
+      // Verify pending_actions record in database retains authoritative content_hash
       const action = await approvalService.getAction(userA, data.actionId);
       expect(action).not.toBeNull();
+      expect(action?.content_hash).toBeDefined();
       expect(action?.status).toBe("waiting_for_approval");
       expect(action?.payload.to).toBe("alex@example.com");
     });
@@ -396,14 +397,33 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       expect(data.status).toBe("waiting_for_approval");
       expect(data.preview.to).toBe("partner@example.com");
 
-      // Approve the action via REST API
+      // MCP / programmatic Bearer tokens MUST be rejected on interactive approval endpoints (H-4)
       const { POST: approvePost } = await import("@/app/api/v1/actions/[id]/approve/route");
-      const approveReq = new Request(
+      const bearerApproveReq = new Request(
         `http://localhost:3000/api/v1/actions/${data.actionId}/approve`,
         {
           method: "POST",
           headers: {
             Authorization: `Bearer ${userAToken}`,
+            Origin: "http://localhost:3001",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ contentHash: data.contentHash }),
+        }
+      );
+      const bearerApproveRes = await approvePost(bearerApproveReq, {
+        params: Promise.resolve({ id: data.actionId }),
+      });
+      expect(bearerApproveRes.status).toBe(403);
+
+      // Approve the action via interactive browser cookie session + same-origin header
+      const approveReq = new Request(
+        `http://localhost:3000/api/v1/actions/${data.actionId}/approve`,
+        {
+          method: "POST",
+          headers: {
+            Cookie: `session_token=${userAToken}`,
+            Origin: "http://localhost:3001",
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ contentHash: data.contentHash }),

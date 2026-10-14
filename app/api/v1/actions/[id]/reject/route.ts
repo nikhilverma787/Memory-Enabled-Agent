@@ -1,10 +1,10 @@
-import { requireUser } from "@/lib/auth/require-user";
+import { requireInteractiveUser } from "@/lib/auth/require-user";
 import { approvalService } from "@/lib/agent/approval/approval-service";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
 
 export const POST = withApiHandler(async (req: Request, context: unknown) => {
-  const user = await requireUser(req);
+  const user = await requireInteractiveUser(req);
   const { params } = context as { params: Promise<{ id: string }> };
   const { id } = await params;
 

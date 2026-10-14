@@ -1,5 +1,6 @@
 import { AgentStateType, AgentStateUpdate, StateObservation } from "../state";
 import { ToolExecutor, getToolExecutor } from "@/lib/agent/tools/executor";
+import { getToolRegistry } from "@/lib/agent/tools/registry";
 import { AgentStep, AgentToolCall, ToolExecutionContext } from "@/lib/agent/types";
 import { ChatMessage, ChatToolCall } from "@/lib/llm/types";
 import { logger } from "@/lib/observability/logger";
@@ -29,10 +30,12 @@ export function createToolInvocationNode(executor?: ToolExecutor) {
       return {};
     }
 
+    let tainted = Boolean(state.taintedByUntrustedData);
     const context: ToolExecutionContext = {
       userId: state.userId,
       sessionId: state.sessionId,
       clientTurnId: state.clientTurnId,
+      tainted,
     };
 
     const newMessages: ChatMessage[] = [];
@@ -139,9 +142,16 @@ export function createToolInvocationNode(executor?: ToolExecutor) {
       const toolResult = await toolExecutor.executeTool(
         toolName,
         toolArgs,
-        context,
+        { ...context, tainted },
         Math.min(10000, remainingTime)
       );
+
+      if (
+        toolResult.status === "success" &&
+        getToolRegistry().get(toolName)?.readsUntrustedContent
+      ) {
+        tainted = true;
+      }
 
       const agentToolCall: AgentToolCall = {
         id: callId,
@@ -207,6 +217,7 @@ export function createToolInvocationNode(executor?: ToolExecutor) {
       toolsUsed: newlyUsedTools,
       toolExecutionCount: stepExecutionCount,
       completedActions: newlyCompletedActions,
+      taintedByUntrustedData: tainted,
     };
   };
 }
