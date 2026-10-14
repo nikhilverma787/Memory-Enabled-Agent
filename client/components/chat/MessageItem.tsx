@@ -21,20 +21,121 @@ import type { Message } from "@/lib/db/queries/messages";
 import { Button } from "@/client/components/ui/Button";
 import { apiClient } from "@/client/services/api-client";
 
+export interface RetryTarget {
+  content: string;
+  clientTurnId?: string;
+}
+
 interface ActionApprovalCardProps {
   actionId: string;
-  contentHash: string;
+  actionType?: string;
+  contentHash?: string;
   preview?: { to?: string; subject?: string; body?: string };
   initialStatus?: string;
 }
 
+const ACTION_LABELS: Record<
+  string,
+  { title: string; button: string; successMsg: string; cancelledMsg: string }
+> = {
+  gmail_send_email: {
+    title: "Email Draft & Send Approval",
+    button: "Approve & Send Email",
+    successMsg: "Email successfully dispatched via Gmail API!",
+    cancelledMsg: "This email send action was cancelled.",
+  },
+  gmail_delete_draft: {
+    title: "Delete Gmail Draft Approval",
+    button: "Approve & Delete Draft",
+    successMsg: "Gmail draft deleted.",
+    cancelledMsg: "Draft deletion was cancelled.",
+  },
+  gmail_trash_email: {
+    title: "Trash Email Approval",
+    button: "Approve & Move to Trash",
+    successMsg: "Email moved to Trash.",
+    cancelledMsg: "Trash email action was cancelled.",
+  },
+  gmail_archive_email: {
+    title: "Archive Email Approval",
+    button: "Approve & Archive",
+    successMsg: "Email archived from INBOX.",
+    cancelledMsg: "Archive email action was cancelled.",
+  },
+  manage_memory_mutation: {
+    title: "Memory Modification Approval",
+    button: "Approve Memory Update",
+    successMsg: "Long-term memory change applied.",
+    cancelledMsg: "Memory modification was cancelled.",
+  },
+};
+
+function renderStatusBadge(status: string) {
+  switch (status) {
+    case "sent":
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-500/30">
+          <CheckCircle2 className="w-3 h-3" />
+          Executed
+        </span>
+      );
+    case "cancelled":
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-400 border border-white/10">
+          <X className="w-3 h-3" />
+          Cancelled
+        </span>
+      );
+    case "failed":
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-950/60 text-red-400 border border-red-500/30">
+          <AlertCircle className="w-3 h-3" />
+          Failed
+        </span>
+      );
+    case "unknown":
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-orange-950/60 text-orange-400 border border-orange-500/30">
+          <AlertTriangle className="w-3 h-3" />
+          Outcome Uncertain
+        </span>
+      );
+    case "expired":
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-400 border border-white/10">
+          <Clock className="w-3 h-3" />
+          Expired
+        </span>
+      );
+    case "sending":
+    case "approved":
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-950/60 text-blue-400 border border-blue-500/30">
+          <Clock className="w-3 h-3" />
+          In Progress
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-950/60 text-amber-400 border border-amber-500/30">
+          <Clock className="w-3 h-3" />
+          Waiting for Approval
+        </span>
+      );
+  }
+}
+
 const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
   actionId,
-  contentHash,
-  preview,
+  actionType: initialActionType,
+  contentHash: initialContentHash,
+  preview: initialPreview,
   initialStatus = "waiting_for_approval",
 }) => {
   const [status, setStatus] = useState<string>(initialStatus);
+  const [actionType, setActionType] = useState<string>(initialActionType || "gmail_send_email");
+  const [resolvedHash, setResolvedHash] = useState<string | undefined>(initialContentHash);
+  const [resolvedPreview, setResolvedPreview] = useState(initialPreview);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sentResult, setSentResult] = useState<{ messageId?: string } | null>(null);
@@ -43,25 +144,69 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
     apiClient
       .getAction(actionId)
       .then((data) => {
-        if (data?.action) {
-          setStatus(data.action.status);
-          if (data.action.executionResult) {
-            setSentResult(data.action.executionResult as { messageId?: string });
+        const raw = data?.action as
+          | (typeof data.action & {
+              content_hash?: string;
+              action_type?: string;
+              execution_result?: { messageId?: string } | null;
+              error_message?: string | null;
+            })
+          | undefined;
+        if (raw) {
+          setStatus(raw.status);
+          const hash = raw.contentHash || raw.content_hash;
+          if (hash) setResolvedHash(hash);
+          const type = raw.actionType || raw.action_type;
+          if (type) setActionType(type);
+          const execRes = (raw.executionResult ?? raw.execution_result) as {
+            messageId?: string;
+          } | null;
+          if (execRes) setSentResult(execRes);
+          if (raw.payload && !resolvedPreview) {
+            setResolvedPreview({
+              to: raw.payload.to,
+              subject: raw.payload.subject,
+              body: raw.payload.body,
+            });
+          }
+          const errMsg = raw.errorMessage ?? raw.error_message;
+          if (errMsg && raw.status === "failed") {
+            setErrorMessage(errMsg);
           }
         }
       })
       .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionId]);
+
+  const labels = ACTION_LABELS[actionType] || {
+    title: "Action Approval Required",
+    button: "Approve & Execute",
+    successMsg: "Action executed successfully.",
+    cancelledMsg: "This action was cancelled.",
+  };
 
   const handleApprove = async () => {
     try {
       setIsSubmitting(true);
       setErrorMessage(null);
-      const data = await apiClient.approveAction(actionId, contentHash);
-      setStatus("sent");
+      let hashToSend = resolvedHash;
+      if (!hashToSend) {
+        const fresh = await apiClient.getAction(actionId);
+        const raw = fresh?.action as
+          | (typeof fresh.action & { content_hash?: string })
+          | undefined;
+        hashToSend = raw?.contentHash || raw?.content_hash;
+        if (hashToSend) setResolvedHash(hashToSend);
+      }
+      if (!hashToSend) {
+        throw new Error("Could not load action confirmation hash. Please refresh and try again.");
+      }
+      const data = await apiClient.approveAction(actionId, hashToSend);
+      setStatus(data.status || "sent");
       setSentResult((data?.result as { messageId?: string }) || null);
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to send email");
+      setErrorMessage(err instanceof Error ? err.message : "Failed to execute approved action");
     } finally {
       setIsSubmitting(false);
     }
@@ -74,56 +219,41 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
       await apiClient.rejectAction(actionId, "User cancelled from UI");
       setStatus("cancelled");
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : "Failed to cancel email");
+      setErrorMessage(err instanceof Error ? err.message : "Failed to cancel action");
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const canAct = status === "waiting_for_approval" || status === "drafted";
 
   return (
     <div className="mt-3 p-4 rounded-2xl bg-[#1e1e1e] border border-white/10 space-y-3 shadow-lg">
       <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
         <div className="flex items-center gap-2 text-xs font-semibold text-white">
           <Mail className="w-4 h-4 text-emerald-400" />
-          <span>Email Draft & Send Approval</span>
+          <span>{labels.title}</span>
         </div>
-        <div>
-          {status === "sent" ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-950/60 text-emerald-400 border border-emerald-500/30">
-              <CheckCircle2 className="w-3 h-3" />
-              Sent
-            </span>
-          ) : status === "cancelled" ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-400 border border-white/10">
-              <X className="w-3 h-3" />
-              Cancelled
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-950/60 text-amber-400 border border-amber-500/30">
-              <Clock className="w-3 h-3" />
-              Waiting for Approval
-            </span>
-          )}
-        </div>
+        <div>{renderStatusBadge(status)}</div>
       </div>
 
-      {preview && (
+      {resolvedPreview && (
         <div className="space-y-1.5 text-xs text-zinc-300 bg-black/40 p-3 rounded-xl border border-white/5 font-mono">
-          {preview.to && (
+          {resolvedPreview.to && (
             <div>
               <span className="text-zinc-500">To: </span>
-              <span className="text-emerald-300">{preview.to}</span>
+              <span className="text-emerald-300">{resolvedPreview.to}</span>
             </div>
           )}
-          {preview.subject && (
+          {resolvedPreview.subject && (
             <div>
               <span className="text-zinc-500">Subject: </span>
-              <span className="text-white font-sans font-medium">{preview.subject}</span>
+              <span className="text-white font-sans font-medium">{resolvedPreview.subject}</span>
             </div>
           )}
-          {preview.body && (
+          {resolvedPreview.body && (
             <div className="pt-2 border-t border-white/5 font-sans whitespace-pre-wrap text-zinc-300 leading-relaxed">
-              {preview.body}
+              {resolvedPreview.body}
             </div>
           )}
         </div>
@@ -140,13 +270,21 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
         <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-500/25">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>
-            Email successfully dispatched via Gmail API!{" "}
-            {sentResult?.messageId ? `(ID: ${sentResult.messageId})` : ""}
+            {labels.successMsg} {sentResult?.messageId ? `(ID: ${sentResult.messageId})` : ""}
           </span>
         </div>
       ) : status === "cancelled" ? (
-        <div className="text-xs text-zinc-400 italic">This email send action was cancelled.</div>
-      ) : (
+        <div className="text-xs text-zinc-400 italic">{labels.cancelledMsg}</div>
+      ) : status === "unknown" ? (
+        <div className="p-2.5 rounded-xl bg-orange-950/40 border border-orange-500/30 text-orange-300 text-xs">
+          Outcome uncertain — verify in Gmail Sent/Drafts before retrying to avoid duplicate
+          execution.
+        </div>
+      ) : status === "expired" || status === "failed" ? (
+        <div className="text-xs text-zinc-400 italic">
+          This action is {status} and can no longer be executed.
+        </div>
+      ) : canAct ? (
         <div className="flex items-center justify-end gap-2 pt-1">
           <Button
             type="button"
@@ -168,17 +306,18 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
             className="text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium shadow-md shadow-emerald-900/30"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Approve & Send Email</span>
+            <span>{labels.button}</span>
           </Button>
         </div>
-      )}
+      ) : null}
     </div>
   );
 };
 
 export interface MessageItemProps {
   message: Message;
-  onRetry?: (messageContent: string) => void;
+  retryTarget?: RetryTarget;
+  onRetry?: (target: RetryTarget) => void;
 }
 
 function extractNodeText(node: ReactNode): string {
@@ -334,7 +473,7 @@ const SafeMarkdown: FC<{ content: string }> = ({ content }) => (
   </ReactMarkdown>
 );
 
-export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
+export const MessageItem: FC<MessageItemProps> = ({ message, retryTarget, onRetry }) => {
   const isUser = message.role === "user";
   const isFailed = message.status === "failed";
   const [showSteps, setShowSteps] = useState(false);
@@ -448,36 +587,64 @@ export const MessageItem: FC<MessageItemProps> = ({ message, onRetry }) => {
           <SafeMarkdown content={message.content} />
         </div>
 
-        {/* Interactive Human-in-the-Loop Action Approval Cards */}
-        {agentSteps
-          .map((s) => s.toolResult?.result)
-          .filter(
-            (
-              r
-            ): r is {
-              actionId: string;
-              contentHash: string;
-              preview?: { to?: string; subject?: string; body?: string };
-              status?: string;
-            } => Boolean(r && typeof r === "object" && "actionId" in r && "contentHash" in r)
-          )
-          .map((pa) => (
+        {/* Interactive Human-in-the-Loop Action Approval Cards (including parallel tool calls) */}
+        {(() => {
+          const seenActionIds = new Set<string>();
+          const cards: Array<{
+            actionId: string;
+            actionType?: string;
+            contentHash?: string;
+            preview?: { to?: string; subject?: string; body?: string };
+            status?: string;
+          }> = [];
+
+          for (const step of agentSteps) {
+            const results: unknown[] = step.toolCalls?.length
+              ? step.toolCalls.map((tc) => tc.result?.result)
+              : [step.toolResult?.result];
+
+            for (const r of results) {
+              if (
+                r &&
+                typeof r === "object" &&
+                "actionId" in r &&
+                typeof (r as { actionId?: unknown }).actionId === "string"
+              ) {
+                const candidate = r as {
+                  actionId: string;
+                  actionType?: string;
+                  contentHash?: string;
+                  preview?: { to?: string; subject?: string; body?: string };
+                  status?: string;
+                };
+                if (!seenActionIds.has(candidate.actionId)) {
+                  seenActionIds.add(candidate.actionId);
+                  cards.push(candidate);
+                }
+              }
+            }
+          }
+
+          return cards.map((pa) => (
             <ActionApprovalCard
               key={pa.actionId}
               actionId={pa.actionId}
+              actionType={pa.actionType}
               contentHash={pa.contentHash}
               preview={pa.preview}
               initialStatus={pa.status}
             />
-          ))}
+          ));
+        })()}
 
         {isFailed && (
           <div className="flex items-center gap-2 pt-2 text-xs text-red-400">
             <AlertCircle className="w-4 h-4" />
             <span>Response generation failed.</span>
-            {onRetry && (
+            {onRetry && retryTarget && (
               <button
-                onClick={() => onRetry(message.content)}
+                type="button"
+                onClick={() => onRetry(retryTarget)}
                 className="underline hover:text-red-300 text-xs font-medium ml-1"
               >
                 Retry

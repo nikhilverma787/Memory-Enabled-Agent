@@ -1,6 +1,6 @@
 import { useEffect, useRef, type FC } from "react";
 import type { Message } from "@/lib/db/queries/messages";
-import { MessageItem } from "./MessageItem";
+import { MessageItem, type RetryTarget } from "./MessageItem";
 import { TypingIndicator } from "./TypingIndicator";
 import { Spinner } from "@/client/components/ui/Spinner";
 import { Sparkles, ArrowUp } from "lucide-react";
@@ -8,7 +8,7 @@ import { Sparkles, ArrowUp } from "lucide-react";
 export interface MessageListProps {
   messages: Message[];
   isLoading?: boolean;
-  onRetry?: (messageContent: string) => void;
+  onRetry?: (target: RetryTarget) => void;
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadEarlier?: () => void;
@@ -79,9 +79,40 @@ export const MessageList: FC<MessageListProps> = ({
             </button>
           </div>
         )}
-        {messages.map((message) => (
-          <MessageItem key={message.id} message={message} onRetry={onRetry} />
-        ))}
+        {(() => {
+          const userMessagesById = new Map<string, Message>();
+          for (const m of messages) {
+            if (m.role === "user") {
+              userMessagesById.set(m.id, m);
+            }
+          }
+          let lastUserMsg: Message | undefined;
+          return messages.map((message) => {
+            if (message.role === "user") {
+              lastUserMsg = message;
+            }
+            const parentUser =
+              message.role === "assistant"
+                ? (message.parent_message_id
+                    ? userMessagesById.get(message.parent_message_id)
+                    : undefined) || lastUserMsg
+                : undefined;
+            const retryTarget: RetryTarget | undefined = parentUser
+              ? {
+                  content: parentUser.content,
+                  clientTurnId: parentUser.client_turn_id || undefined,
+                }
+              : undefined;
+            return (
+              <MessageItem
+                key={message.id}
+                message={message}
+                retryTarget={retryTarget}
+                onRetry={onRetry}
+              />
+            );
+          });
+        })()}
         {isLoading && <TypingIndicator />}
         <div ref={bottomRef} />
       </div>

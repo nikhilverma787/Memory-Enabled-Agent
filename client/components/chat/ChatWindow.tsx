@@ -111,16 +111,17 @@ export const ChatWindow: FC<ChatWindowProps> = ({
     fetchMessages();
   }, [fetchMessages]);
 
-  const handleSendMessage = async (text: string) => {
+  const handleSendMessage = async (text: string, overrideClientTurnId?: string) => {
     if (isSending || !text.trim()) return;
 
     setErrorBanner(null);
     setIsSending(true);
 
     const clientTurnId =
-      typeof crypto !== "undefined" && crypto.randomUUID
+      overrideClientTurnId ||
+      (typeof crypto !== "undefined" && crypto.randomUUID
         ? crypto.randomUUID()
-        : `turn-${Date.now()}`;
+        : `turn-${Date.now()}`);
 
     // Optimistically add user message
     const optimisticUserMessage: Message = {
@@ -156,7 +157,11 @@ export const ChatWindow: FC<ChatWindowProps> = ({
       created_at: new Date().toISOString(),
     };
 
-    setMessages((prev) => [...prev, optimisticUserMessage]);
+    setMessages((prev) => {
+      const hasExistingUserTurn =
+        overrideClientTurnId && prev.some((m) => m.client_turn_id === overrideClientTurnId);
+      return hasExistingUserTurn ? prev : [...prev, optimisticUserMessage];
+    });
     setStreamingStatus("Analyzing request...");
 
     try {
@@ -222,7 +227,14 @@ export const ChatWindow: FC<ChatWindowProps> = ({
       };
 
       setMessages((prev) => [
-        ...prev.filter((m) => m.id !== optimisticUserMessage.id && m.id !== streamingAssistantId),
+        ...prev.filter(
+          (m) =>
+            m.id !== optimisticUserMessage.id &&
+            m.id !== streamingAssistantId &&
+            m.id !== savedUserMsg.id &&
+            m.id !== savedAssistantMsg.id &&
+            (!overrideClientTurnId || m.client_turn_id !== overrideClientTurnId)
+        ),
         savedUserMsg,
         savedAssistantMsg,
       ]);
@@ -265,8 +277,11 @@ export const ChatWindow: FC<ChatWindowProps> = ({
     }
   };
 
-  const handleRetry = (content: string) => {
-    handleSendMessage(content);
+  const handleRetry = (target: { content: string; clientTurnId?: string }) => {
+    if (!target.content.trim()) return;
+    // Drop the client-side failed placeholder before retrying the original turn ID
+    setMessages((prev) => prev.filter((m) => m.status !== "failed"));
+    handleSendMessage(target.content, target.clientTurnId);
   };
 
   if (isNotFound) {

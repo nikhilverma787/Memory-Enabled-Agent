@@ -14,5 +14,20 @@ export const GET = withApiHandler(async (req: Request, context: unknown) => {
     throw ApiError.notFound("Pending action not found or unauthorized.");
   }
 
-  return apiSuccess({ action });
+  return apiSuccess({
+    action: {
+      ...action,
+      userId: action.user_id,
+      sessionId: action.session_id,
+      actionType: action.action_type,
+      contentHash: action.content_hash,
+      executionResult: action.execution_result,
+      errorMessage: action.error_message,
+      expiresAt: action.expires_at,
+      approvedAt: action.approved_at,
+      executedAt: action.executed_at,
+      createdAt: action.created_at,
+      updatedAt: action.updated_at,
+    },
+  });
 });

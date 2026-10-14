@@ -21,11 +21,13 @@ vi.mock("@/client/services/api-client", () => ({
 describe("MessageItem & ActionApprovalCard Component Tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetAction.mockResolvedValue({ action: { status: "waiting_for_approval" } });
+    mockGetAction.mockResolvedValue({
+      action: { status: "waiting_for_approval", contentHash: "hash-abc-999" },
+    });
     mockApproveAction.mockResolvedValue({ status: "sent", result: { messageId: "msg-sent-1" } });
   });
 
-  it("renders assistant markdown content and failed retry trigger", () => {
+  it("renders assistant markdown content and replays parent user turn on Retry (M-3)", () => {
     const onRetry = vi.fn();
     const failedMsg: Message = {
       id: "m-1",
@@ -43,14 +45,23 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
       created_at: new Date().toISOString(),
     };
 
-    render(React.createElement(MessageItem, { message: failedMsg, onRetry }));
+    render(
+      React.createElement(MessageItem, {
+        message: failedMsg,
+        retryTarget: { content: "What is 2 + 2?", clientTurnId: "turn-orig-1" },
+        onRetry,
+      })
+    );
     expect(screen.getByText("Previous attempt failed.")).toBeInTheDocument();
     const retryBtn = screen.getByRole("button", { name: /retry/i });
     fireEvent.click(retryBtn);
-    expect(onRetry).toHaveBeenCalledWith("Previous attempt failed.");
+    expect(onRetry).toHaveBeenCalledWith({
+      content: "What is 2 + 2?",
+      clientTurnId: "turn-orig-1",
+    });
   });
 
-  it("renders ActionApprovalCard and passes contentHash when approving", async () => {
+  it("renders ActionApprovalCard fetching contentHash from GET /actions/:id and renders parallel tool approvals (M-13)", async () => {
     const msgWithApproval: Message = {
       id: "m-2",
       session_id: "s-1",
@@ -64,23 +75,26 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
         agentSteps: [
           {
             step: 1,
-            toolCall: { name: "gmail_create_draft", arguments: { to: "alex@example.com" } },
-            toolResult: {
-              toolName: "gmail_create_draft",
-              status: "success",
-              args: {},
-              durationMs: 10,
-              result: {
-                actionId: "act-123",
-                contentHash: "hash-abc-999",
-                status: "waiting_for_approval",
-                preview: {
-                  to: "alex@example.com",
-                  subject: "Status Sync",
-                  body: "Everything is on track.",
+            toolCalls: [
+              { name: "gmail_search_emails", arguments: {}, result: { status: "success", result: {} } },
+              {
+                name: "gmail_create_draft",
+                arguments: { to: "alex@example.com" },
+                result: {
+                  status: "success",
+                  result: {
+                    actionId: "act-123",
+                    actionType: "gmail_send_email",
+                    status: "waiting_for_approval",
+                    preview: {
+                      to: "alex@example.com",
+                      subject: "Status Sync",
+                      body: "Everything is on track.",
+                    },
+                  },
                 },
               },
-            },
+            ],
           },
         ],
       },
@@ -93,6 +107,9 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
     render(React.createElement(MessageItem, { message: msgWithApproval }));
     expect(screen.getByText("alex@example.com")).toBeInTheDocument();
     expect(screen.getByText("Status Sync")).toBeInTheDocument();
+    expect(screen.getByText("Email Draft & Send Approval")).toBeInTheDocument();
+
+    await waitFor(() => expect(mockGetAction).toHaveBeenCalledWith("act-123"));
 
     const approveBtn = screen.getByRole("button", { name: /approve & send/i });
     fireEvent.click(approveBtn);
