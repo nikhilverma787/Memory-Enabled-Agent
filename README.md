@@ -127,14 +127,14 @@ npm run dev
 
 ## Live Evaluation Results (`npm run eval`)
 
-Measured against live `gemini-embedding-001` (retrieval corpus: 5 technical documents / 5 semantic queries) and `gemini-3.5-flash-lite` (agent tool-choice suite: 4 prompts across math, cross-session history, long-term memory, and direct greeting):
+Measured at `2026-12-10T07:29:30.732Z` against live `gemini-embedding-001` and `gemini-3.5-flash-lite` on the production SQL retrieval paths (`+40` cross-tenant distractors, `n = 8`), production agent system prompt (`n = 14`), and structured LLM memory extractor (`n = 10`). See [Evaluation Report](docs/EVAL.md) for the full breakdown.
 
 | Suite | Metric | Measured Result | Notes |
 |---|---|---|---|
-| Live Retrieval | `Recall@1` | `100.0%` | 5 / 5 top-1 exact matches via `OpenAIEmbeddingProvider` |
-| Live Retrieval | `Recall@3` | `100.0%` | 5 / 5 within top 3 |
-| Live Retrieval | `MRR` | `1.000` | Mean Reciprocal Rank across 5 queries |
-| Agent Tool-Choice | Accuracy | `75.0%` (3 / 4) | `calculate`, `search_conversation_history`, and direct greeting matched; `"What preferences have I stored in long-term memory?"` selected `manage_memory` (`action: "list"`) instead of `retrieve_memories` |
+| Production SQL Retrieval | `Recall@1` / `Recall@3` | `75.0%` (`6 / 8`) | Tested via `retrieveRelevantMemoriesForContext` & `searchCrossSessionTurns` (`n = 8`, `+40` distractor tenants); global memories rank before contextual ones (`MRR 0.800`, `nDCG@3 0.750`) |
+| Production SQL Retrieval | `Tenant/Supersede Clean` | `100.0%` (`8 / 8`) | Zero cross-tenant or superseded memory leakage |
+| Agent Tool-Choice | Accuracy (`TP/FP/TN/FN`) | `100.0%` (`14 / 14`) | `buildAgentSystemInstruction(registry)` (`9/0/5/0`, `Precision 100.0%`, `Recall 100.0%`) |
+| Memory Extraction | Precision / Recall / F1 | `100.0% / 100.0% / 100.0%` | `extractFactsWithLLM` across `n = 10` turns (`4 / 4` canonical key matches) |
 
 ---
 
@@ -144,4 +144,5 @@ Measured against live `gemini-embedding-001` (retrieval corpus: 5 technical docu
 - [API Reference](docs/API.md) & [OpenAPI Spec](docs/openapi.yaml)
 - [Database Schema & Migrations](docs/DATABASE.md)
 - [Architecture Decisions (ADRs)](docs/DECISIONS.md)
+- [Evaluation Report](docs/EVAL.md)
 - [Original PRD](docs/PRD.md)

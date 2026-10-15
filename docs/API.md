@@ -63,4 +63,5 @@ All auth mutation routes are rate-limited (`5 requests/min`).
 ## Model Context Protocol (`POST|DELETE /api/v1/mcp`)
 
 Rate-limited (`30 req/min`). Streamable HTTP / JSON-RPC 2.0 endpoint:
-- Supports `initialize` (`Mcp-Session-Id` header), `notifications/*` (`202 Accepted`), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (returning `result.isError: true` on execution/approval errors), and JSON-RPC batch arrays.
+- Stateless Streamable HTTP (`application/json`) supporting `initialize`, `notifications/*` (`202 Accepted`), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (returning `result.isError: true` on execution/approval errors), and JSON-RPC batch arrays. (`GET`/`DELETE /api/v1/mcp` return `405` in stateless mode.)
+- Approval confirmation (`POST /api/v1/actions/:id/approve` and `/reject`) requires an interactive browser cookie session plus same-origin header validation (Bearer tokens from MCP clients are rejected).
