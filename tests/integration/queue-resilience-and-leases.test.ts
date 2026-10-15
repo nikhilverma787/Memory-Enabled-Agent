@@ -75,9 +75,18 @@ describe("Background Queue Resilience, Lease Recovery & Idempotency Suite", () =
     expect(myJob?.locked_by).toBe(workerId);
     expect(myJob?.locked_at).toBeDefined();
 
-    // Cleaning up
-    if (job) {
-      await markJobCompleted(job.id);
+    // Release any jobs belonging to parallel test files, and complete our own test job
+    for (const locked of lockedJobs) {
+      if (locked.id === job?.id) {
+        await markJobCompleted(locked.id);
+      } else {
+        await query(
+          `UPDATE public.background_jobs
+           SET status = 'pending', locked_at = NULL, locked_by = NULL
+           WHERE id = $1 AND status = 'processing'`,
+          [locked.id]
+        );
+      }
     }
   });
 

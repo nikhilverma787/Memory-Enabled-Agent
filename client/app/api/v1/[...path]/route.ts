@@ -27,6 +27,8 @@ async function proxyRequest(req: NextRequest, pathParams: Promise<{ path: string
       lowerKey !== "host" &&
       lowerKey !== "connection" &&
       lowerKey !== "content-length" &&
+      lowerKey !== "x-forwarded-for" &&
+      lowerKey !== "x-real-ip" &&
       lowerKey !== "x-correlation-id" &&
       lowerKey !== "x-request-id"
     ) {

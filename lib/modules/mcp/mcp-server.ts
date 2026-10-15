@@ -196,19 +196,6 @@ export class McpServer {
       );
 
       const headers = new Headers(response.headers);
-      const existingSessionId = req.headers.get("mcp-session-id");
-      const isInit =
-        normalizedBody &&
-        typeof normalizedBody === "object" &&
-        !Array.isArray(normalizedBody) &&
-        (normalizedBody as { method?: string }).method === "initialize";
-
-      if (isInit && response.status === 200) {
-        headers.set("Mcp-Session-Id", existingSessionId || crypto.randomUUID());
-      } else if (existingSessionId && !headers.has("mcp-session-id")) {
-        headers.set("Mcp-Session-Id", existingSessionId);
-      }
-
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,

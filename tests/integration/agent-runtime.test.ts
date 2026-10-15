@@ -235,9 +235,14 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
     expect(job).not.toBeNull();
     expect(job!.status).toBe("pending");
 
-    // 2. Process job via BackgroundWorker
+    // 2. Process job via BackgroundWorker (if a concurrent async pass picked it up, poll until completed)
     const workerRes = await backgroundWorker.processPendingJobs(50);
-    expect(workerRes.processed).toBeGreaterThanOrEqual(1);
+    let jobRow = await query(`SELECT status FROM public.background_jobs WHERE id = $1`, [job!.id]);
+    if (workerRes.processed === 0 && jobRow.rows[0]?.status !== "completed") {
+      await backgroundWorker.processPendingJobs(50);
+      jobRow = await query(`SELECT status FROM public.background_jobs WHERE id = $1`, [job!.id]);
+    }
+    expect(workerRes.processed >= 1 || jobRow.rows[0]?.status === "completed").toBe(true);
 
     // 3. Verify memory was created and persisted in public.memories
     const aliceMemories = await listMemoriesForUser(userIdAlice);

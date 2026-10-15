@@ -48,14 +48,15 @@ export class AuthService {
       );
     }
 
-    // 2. Supabase Auth sync if configured
+    // 2. Determine auth mode: Supabase Auth vs Local PBKDF2
+    const useSupabase = Boolean(env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
     let supabaseUserId: string | null = null;
     let supabaseSessionToken: string | null = null;
-    if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+    if (useSupabase) {
       const { createClient } = await import("@supabase/supabase-js");
       const supabase = createClient(
-        env.NEXT_PUBLIC_SUPABASE_URL,
-        env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+        env.NEXT_PUBLIC_SUPABASE_URL!,
+        env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
       );
       const { data: supaData, error: supaError } = await supabase.auth.signUp({
         email: normalizedEmail,
@@ -71,8 +72,8 @@ export class AuthService {
       }
     }
 
-    // 3. Insert user record into PostgreSQL
-    const hashedPassword = hashPassword(password);
+    // 3. Insert user record into PostgreSQL (omit local password_hash in Supabase mode)
+    const hashedPassword = useSupabase ? null : hashPassword(password);
     const resolvedName = displayName || normalizedEmail.split("@")[0];
     const insertResult = await query(
       `INSERT INTO public.users (id, email, password_hash, display_name)
@@ -82,7 +83,16 @@ export class AuthService {
     );
 
     const user = insertResult.rows[0];
-    const sessionToken = supabaseSessionToken || signDevToken({ id: user.id, email: user.email });
+    if (useSupabase && !supabaseSessionToken) {
+      throw new ApiError(
+        202,
+        "EMAIL_CONFIRMATION_REQUIRED",
+        "Account created. Please confirm your email address before signing in."
+      );
+    }
+    const sessionToken = useSupabase
+      ? supabaseSessionToken!
+      : signDevToken({ id: user.id, email: user.email });
 
     return {
       user: {
@@ -100,7 +110,7 @@ export class AuthService {
     const normalizedEmail = email.toLowerCase().trim();
     const env = getEnv();
 
-    // 1. If Supabase Auth is enabled, verify credentials with Supabase
+    // 1. In Supabase Auth mode, validate exclusively via Supabase without falling back to local hashes
     if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
       const { createClient } = await import("@supabase/supabase-js");
       const supabase = createClient(
@@ -112,29 +122,20 @@ export class AuthService {
         password,
       });
 
-      if (supaError) {
-        if (
-          process.env.NODE_ENV === "production" &&
-          process.env.PLAYWRIGHT_TEST !== "true" &&
-          process.env.ALLOW_DEV_AUTH !== "true"
-        ) {
-          throw ApiError.unauthorized(
-            "Invalid email or password",
-            ApiErrorCode.INVALID_CREDENTIALS
-          );
-        }
-      } else if (supaData.session && supaData.user) {
-        const sessionToken = supaData.session.access_token;
-        return {
-          user: {
-            id: supaData.user.id,
-            email: supaData.user.email || normalizedEmail,
-            displayName: supaData.user.user_metadata?.display_name || normalizedEmail.split("@")[0],
-          },
-          sessionToken,
-          accessToken: sessionToken,
-        };
+      if (supaError || !supaData.session || !supaData.user) {
+        throw ApiError.unauthorized("Invalid email or password", ApiErrorCode.INVALID_CREDENTIALS);
       }
+
+      const sessionToken = supaData.session.access_token;
+      return {
+        user: {
+          id: supaData.user.id,
+          email: supaData.user.email || normalizedEmail,
+          displayName: supaData.user.user_metadata?.display_name || normalizedEmail.split("@")[0],
+        },
+        sessionToken,
+        accessToken: sessionToken,
+      };
     }
 
     // 2. In production, local dev authentication cannot silently become a fallback
@@ -204,20 +205,23 @@ export class AuthService {
     const normalizedEmail = data.email.toLowerCase().trim();
     const env = getEnv();
 
-    if (env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
-      try {
-        const { createClient } = await import("@supabase/supabase-js");
-        const supabase = createClient(
-          env.NEXT_PUBLIC_SUPABASE_URL,
-          env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-        );
-        await supabase.auth.resetPasswordForEmail(normalizedEmail);
-      } catch (err) {
-        logger.warn("Supabase resetPasswordForEmail warning", { error: String(err) });
-      }
+    if (!(env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY)) {
+      throw ApiError.badRequest(
+        "Email password reset is only available when Supabase Auth is configured."
+      );
     }
 
-    // Constant message to prevent email enumeration
+    try {
+      const { createClient } = await import("@supabase/supabase-js");
+      const supabase = createClient(
+        env.NEXT_PUBLIC_SUPABASE_URL,
+        env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      );
+      await supabase.auth.resetPasswordForEmail(normalizedEmail);
+    } catch (err) {
+      logger.warn("Supabase resetPasswordForEmail warning", { error: String(err) });
+    }
+
     return {
       success: true,
       message: "If an account with this email exists, password reset instructions have been sent.",

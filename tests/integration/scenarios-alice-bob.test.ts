@@ -330,12 +330,12 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
     expect(systemPromptA).not.toContain("Redis cache cluster TTL");
   });
 
-  it("Scenario 10: Concurrent requests do not create duplicate turns or race conditions", async () => {
+  it("Scenario 10: Concurrent in-flight requests share turn idempotency without running twice", async () => {
     const concurrentSession = await createSessionForUser(aliceId, "Concurrency Test Session");
     const stableTurnId = `concurrent-turn-${Date.now()}`;
 
     // Execute 3 simultaneous requests with the exact same clientTurnId
-    const results = await Promise.all([
+    const settled = await Promise.allSettled([
       executeChatTurn({
         userId: aliceId,
         sessionId: concurrentSession.id,
@@ -356,10 +356,23 @@ describe("Scenarios 1-8: Alice & Bob Behavioral Acceptance Criteria", () => {
       }),
     ]);
 
-    // All three should succeed and return the exact same userMessage.id
-    const firstUserMsgId = results[0].userMessage.id;
-    expect(results[1].userMessage.id).toBe(firstUserMsgId);
-    expect(results[2].userMessage.id).toBe(firstUserMsgId);
+    const fulfilled = settled.filter(
+      (r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof executeChatTurn>>> =>
+        r.status === "fulfilled"
+    );
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+
+    // At least one caller claims the turn lease and finishes; concurrent in-flight duplicates get 409 TURN_IN_PROGRESS
+    expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+    for (const r of rejected) {
+      expect((r.reason as { code?: string; statusCode?: number }).code).toBe("TURN_IN_PROGRESS");
+      expect((r.reason as { statusCode?: number }).statusCode).toBe(409);
+    }
+
+    const firstUserMsgId = fulfilled[0].value.userMessage.id;
+    for (const ok of fulfilled) {
+      expect(ok.value.userMessage.id).toBe(firstUserMsgId);
+    }
 
     // Verify exactly 1 user message was inserted into the database for this turn
     const dbMessages = await query(

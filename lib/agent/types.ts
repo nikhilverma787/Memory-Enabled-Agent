@@ -30,10 +30,7 @@ export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unkno
   requiresAuth?: boolean;
   requiresApproval?: boolean;
   isApprovalRequired?: (context: ToolExecutionContext, args: TArgs) => boolean;
-  prepareApproval?: (
-    context: ToolExecutionContext,
-    args: TArgs
-  ) => Promise<PreparedApprovalResult>;
+  prepareApproval?: (context: ToolExecutionContext, args: TArgs) => Promise<PreparedApprovalResult>;
   approvalActionType?: string;
   isReadOnly?: boolean;
   readsUntrustedContent?: boolean;
@@ -91,14 +88,7 @@ export interface AgentExecutionState {
   toolsUsed: string[];
   completedActions: string[];
   observations: Array<{ toolName: string; result: unknown; isError?: boolean }>;
-  status:
-    | "in_progress"
-    | "completed"
-    | "needs_clarification"
-    | "needs_approval"
-    | "max_steps"
-    | "timeout"
-    | "error";
+  status: "in_progress" | "completed" | "needs_clarification" | "max_steps" | "timeout" | "error";
   remainingWork?: string;
 }
 

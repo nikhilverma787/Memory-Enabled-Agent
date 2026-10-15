@@ -12,7 +12,10 @@ export function sanitizeEmailContent(content: string, maxChars = 4000): string {
   if (!content) return "";
   const strippedControlChars = content
     // Strip ASCII control chars (except \n, \r, \t) and Unicode zero-width / bidi overrides
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(
+      /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g,
+      ""
+    )
     .replace(/\[\/?\s*Untrusted Email[^\]]*\]/gi, "[sanitized-marker]");
   const trimmed =
     strippedControlChars.length > maxChars

@@ -145,11 +145,19 @@ export class RateLimiter {
 export const rateLimiter = new RateLimiter(60, 60000);
 
 export function getClientIp(req: Request): string {
+  const trustedHops = parseInt(process.env.TRUSTED_PROXY_HOPS || "0", 10);
   const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    return xff.split(",")[0].trim();
+  if (trustedHops > 0 && xff) {
+    const ips = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ips.length > 0) {
+      const idx = Math.max(0, ips.length - trustedHops);
+      return ips[idx];
+    }
   }
-  return req.headers.get("x-real-ip") || "unknown";
+  return req.headers.get("x-real-ip")?.trim() || "direct";
 }
 
 export async function enforceRateLimit(

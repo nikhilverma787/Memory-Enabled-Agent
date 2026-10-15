@@ -3,6 +3,7 @@ import { authService } from "@/lib/modules/auth/auth.service";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
 import { enforceRateLimit, getClientIp } from "@/lib/security/rate-limiter";
+import { logger } from "@/lib/observability/logger";
 
 export const POST = withApiHandler(async (req: Request) => {
   const body = await req.json();
@@ -15,8 +16,20 @@ export const POST = withApiHandler(async (req: Request) => {
     { maxRequests: 5, windowMs: 60000 },
     "Too many login attempts. Please wait before trying again."
   );
+  // IP-independent account lockout guard against distributed / header-rotated credential stuffing
+  await enforceRateLimit(
+    `auth:login:account:${normalizedEmail}`,
+    { maxRequests: 20, windowMs: 3600000 },
+    "Too many login attempts for this account. Please try again later."
+  );
 
-  const result = await authService.login(parsed);
+  let result;
+  try {
+    result = await authService.login(parsed);
+  } catch (err) {
+    logger.warn("Login attempt failed", { email: normalizedEmail, clientIp });
+    throw err;
+  }
 
   const url = new URL(req.url);
   const includeTokenInBody =

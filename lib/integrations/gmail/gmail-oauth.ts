@@ -17,10 +17,8 @@ const GOOGLE_USERINFO_V2_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userin
 const GOOGLE_REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
 
 export const GMAIL_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.send",
-  "https://www.googleapis.com/auth/gmail.compose",
-  "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/gmail.compose",
   "https://www.googleapis.com/auth/userinfo.email",
 ];
 
@@ -96,8 +94,14 @@ const defaultGoogleTokenExchanger: OAuthTokenExchanger = {
     const userInfoRes = await fetch(GOOGLE_USERINFO_V2_ENDPOINT, {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
-    const userInfo = userInfoRes.ok ? ((await userInfoRes.json()) as { email?: string }) : {};
-    const email = userInfo.email || "user@gmail.com";
+    if (!userInfoRes.ok) {
+      throw new Error(`Failed to fetch Google userinfo (${userInfoRes.status})`);
+    }
+    const userInfo = (await userInfoRes.json()) as { email?: string };
+    const email = userInfo.email?.trim();
+    if (!email) {
+      throw new Error("Google account email not returned by userinfo endpoint");
+    }
 
     return {
       accessToken: tokenData.access_token,

@@ -78,8 +78,8 @@ export class LLMRouter {
     // Only include the built-in "fallback" provider when distinct fallback settings are configured
     const hasDistinctFallback = Boolean(
       (env.LLM_FALLBACK_MODEL && env.LLM_FALLBACK_MODEL !== env.LLM_MODEL) ||
-        (env.LLM_FALLBACK_BASE_URL && env.LLM_FALLBACK_BASE_URL !== env.LLM_BASE_URL) ||
-        (env.LLM_FALLBACK_API_KEY && env.LLM_FALLBACK_API_KEY !== env.LLM_API_KEY)
+      (env.LLM_FALLBACK_BASE_URL && env.LLM_FALLBACK_BASE_URL !== env.LLM_BASE_URL) ||
+      (env.LLM_FALLBACK_API_KEY && env.LLM_FALLBACK_API_KEY !== env.LLM_API_KEY)
     );
     const effectiveFallbacks =
       fallbackIds.length > 0 ? fallbackIds : hasDistinctFallback ? ["fallback"] : [];

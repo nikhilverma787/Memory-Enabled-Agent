@@ -77,13 +77,7 @@ export const AgentStateAnnotation = Annotation.Root({
     default: () => null,
   }),
   status: Annotation<
-    | "in_progress"
-    | "completed"
-    | "needs_clarification"
-    | "needs_approval"
-    | "max_steps"
-    | "timeout"
-    | "error"
+    "in_progress" | "completed" | "needs_clarification" | "max_steps" | "timeout" | "error"
   >({
     reducer: (x, y) => y ?? x,
     default: () => "in_progress",
@@ -97,10 +91,6 @@ export const AgentStateAnnotation = Annotation.Root({
     default: () => null,
   }),
   clarificationQuestion: Annotation<string | null>({
-    reducer: (x, y) => y ?? x,
-    default: () => null,
-  }),
-  userApproval: Annotation<boolean | null>({
     reducer: (x, y) => y ?? x,
     default: () => null,
   }),

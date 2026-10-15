@@ -3,10 +3,22 @@ import { getEnv } from "@/lib/env";
 import { requireUser } from "@/lib/auth/require-user";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
+import { ApiError } from "@/lib/api/api-error";
 import { getToolRegistry } from "@/lib/agent/tools/registry";
 
 export const GET = withApiHandler(async (req: Request) => {
-  await requireUser(req);
+  const user = await requireUser(req);
+  const adminEmails = (process.env.ADMIN_EMAILS || "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (adminEmails.length > 0 && !adminEmails.includes(user.email.toLowerCase())) {
+    throw ApiError.forbidden("Admin privileges required to view system diagnostics.");
+  }
+  if (adminEmails.length === 0 && process.env.NODE_ENV === "production") {
+    throw ApiError.forbidden("ADMIN_EMAILS must be configured for production diagnostics access.");
+  }
 
   const start = Date.now();
   await query("SELECT 1");

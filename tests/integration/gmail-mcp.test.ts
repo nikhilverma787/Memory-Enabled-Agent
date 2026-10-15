@@ -107,9 +107,11 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       const { url: authUrl } = await gmailOAuth.createAuthorizationUrl(userA);
       expect(authUrl).toContain("accounts.google.com/o/oauth2/v2/auth");
       expect(authUrl).toContain("state=");
-      expect(authUrl).toContain("gmail.send");
+      expect(authUrl).toContain("gmail.modify");
       expect(authUrl).toContain("gmail.compose");
-      expect(authUrl).toContain("gmail.readonly");
+      expect(authUrl).toContain("userinfo.email");
+      expect(authUrl).not.toContain("gmail.send");
+      expect(authUrl).not.toContain("gmail.readonly");
     });
 
     it("should exchange code, encrypt credentials, and save user integration", async () => {

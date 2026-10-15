@@ -656,14 +656,15 @@ describe("LangGraph Agent Verification Suite: All 32 Target Behaviors", () => {
 
       expect(blockedRes.status).toBe("rejected");
       expect(blockedRes.error).toContain("APPROVAL_REQUIRED:");
-      const actionId = (blockedRes.result as { actionId: string; contentHash: string }).actionId;
-      const contentHash = (blockedRes.result as { actionId: string; contentHash: string })
-        .contentHash;
+      const resultObj = blockedRes.result as { actionId: string; contentHash?: string };
+      const actionId = resultObj.actionId;
       expect(actionId).toBeDefined();
+      // Tool output must not expose the interactive approval hash to agent/MCP callers
+      expect(resultObj.contentHash).toBeUndefined();
 
       const pending = await approvalService.getAction(userIdAlice, actionId);
       expect(pending?.status).toBe("waiting_for_approval");
-      expect(pending?.content_hash).toBe(contentHash);
+      expect(pending?.content_hash).toMatch(/^[a-f0-9]{64}$/);
     });
 
     it("Requirement 24: User denial cleanly cancels pending_actions without executing", async () => {

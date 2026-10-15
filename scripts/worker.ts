@@ -25,10 +25,20 @@ async function main(): Promise<void> {
   let lastPruneAt = 0;
   const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
+  let activeBatch: Promise<unknown> | null = null;
+
   const handleShutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    logger.info("Worker received shutdown signal, draining...", { signal });
+    logger.info("Worker received shutdown signal, waiting for in-flight batch to drain...", {
+      signal,
+    });
+    if (activeBatch) {
+      await Promise.race([
+        activeBatch.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 30000)),
+      ]);
+    }
     await closeDbPool();
     process.exit(0);
   };
@@ -50,7 +60,10 @@ async function main(): Promise<void> {
         }
       }
 
-      const result = await backgroundWorker.processPendingJobs(BATCH_SIZE);
+      const batchPromise = backgroundWorker.processPendingJobs(BATCH_SIZE);
+      activeBatch = batchPromise;
+      const result = await batchPromise;
+      activeBatch = null;
       if (result.processed > 0) {
         logger.info("Worker processed batch", { ...result });
       }

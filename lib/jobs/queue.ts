@@ -1,10 +1,7 @@
 import { query } from "@/lib/db/client";
 
 export type BackgroundJobType =
-  | "memory_extraction"
-  | "turn_indexing"
-  | "memory_indexing"
-  | "session_summarization";
+  "memory_extraction" | "turn_indexing" | "memory_indexing" | "session_summarization";
 export type BackgroundJobStatus = "pending" | "processing" | "completed" | "failed";
 
 export interface BackgroundJob<T = Record<string, unknown>> {

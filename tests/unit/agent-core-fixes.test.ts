@@ -383,7 +383,10 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
         customHandler: () => {
           llmCalls++;
           return {
-            content: llmCalls === 1 ? "Final Answer: The answer is 42." : "Final Answer: SYNTHESIZED AGAIN",
+            content:
+              llmCalls === 1
+                ? "Final Answer: The answer is 42."
+                : "Final Answer: SYNTHESIZED AGAIN",
             provider: "mock",
             model: "m",
             usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },

@@ -22,9 +22,8 @@ export function createCompleteTaskNode(router?: LLMRouter) {
     if (isMaxSteps && !hasResolvedAnswer) {
       logger.info("Synthesizing final answer after max steps reached");
 
-      const { compactMessagesForModelBudget, getTokenBudgetConfigForModel } = await import(
-        "@/lib/chat/token-budget"
-      );
+      const { compactMessagesForModelBudget, getTokenBudgetConfigForModel } =
+        await import("@/lib/chat/token-budget");
       const synthesisMessages = compactMessagesForModelBudget(
         [
           ...state.messages,

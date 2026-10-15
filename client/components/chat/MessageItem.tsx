@@ -193,9 +193,7 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
       let hashToSend = resolvedHash;
       if (!hashToSend) {
         const fresh = await apiClient.getAction(actionId);
-        const raw = fresh?.action as
-          | (typeof fresh.action & { content_hash?: string })
-          | undefined;
+        const raw = fresh?.action as (typeof fresh.action & { content_hash?: string }) | undefined;
         hashToSend = raw?.contentHash || raw?.content_hash;
         if (hashToSend) setResolvedHash(hashToSend);
       }

@@ -147,10 +147,10 @@ describe("Strict User Context Isolation & Cross-Session Retrieval", () => {
       for (let i = 0; i < 35; i++) {
         const uid = `99990000-0000-0000-0000-${String(i).padStart(12, "0")}`;
         distractorIds.push(uid);
-        await query(
-          "INSERT INTO public.users (id, email) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-          [uid, `tenant_${i}@test.internal`]
-        );
+        await query("INSERT INTO public.users (id, email) VALUES ($1, $2) ON CONFLICT DO NOTHING", [
+          uid,
+          `tenant_${i}@test.internal`,
+        ]);
         await createMemoryForUser(uid, sharedText, { category: "global" });
       }
 
@@ -168,9 +168,7 @@ describe("Strict User Context Isolation & Cross-Session Retrieval", () => {
       expect(memories.some((m) => m.content.includes("postgresql"))).toBe(true);
     } finally {
       if (distractorIds.length > 0) {
-        await query("DELETE FROM public.memories WHERE user_id = ANY($1::uuid[])", [
-          distractorIds,
-        ]);
+        await query("DELETE FROM public.memories WHERE user_id = ANY($1::uuid[])", [distractorIds]);
         await query("DELETE FROM public.users WHERE id = ANY($1::uuid[])", [distractorIds]);
       }
     }

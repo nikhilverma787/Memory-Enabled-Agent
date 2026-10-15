@@ -18,6 +18,7 @@ export interface ProcessResult {
 
 export class BackgroundWorker {
   private isRunning = false;
+  private activeRun: Promise<ProcessResult> | null = null;
 
   async processJob(job: BackgroundJob): Promise<void> {
     const start = Date.now();
@@ -203,6 +204,9 @@ export class BackgroundWorker {
   }
 
   async processPendingJobs(batchSize = 10): Promise<ProcessResult> {
+    if (this.activeRun) {
+      await this.activeRun.catch(() => undefined);
+    }
     if (this.isRunning) {
       return { processed: 0, succeeded: 0, failed: 0 };
     }
@@ -212,36 +216,42 @@ export class BackgroundWorker {
     let succeeded = 0;
     let failed = 0;
 
-    try {
-      // 1. Recover any stale abandoned jobs from crashed workers
-      await recoverStaleJobs(5).catch((err) => {
-        logger.warn("Non-fatal stale job recovery warning", { error: String(err) });
-      });
+    const runPromise = (async (): Promise<ProcessResult> => {
+      try {
+        // 1. Recover any stale abandoned jobs from crashed workers
+        await recoverStaleJobs(5).catch((err) => {
+          logger.warn("Non-fatal stale job recovery warning", { error: String(err) });
+        });
 
-      // 2. Atomically acquire and lock pending jobs using FOR UPDATE SKIP LOCKED
-      const jobs = await fetchAndLockJobs(batchSize);
+        // 2. Atomically acquire and lock pending jobs using FOR UPDATE SKIP LOCKED
+        const jobs = await fetchAndLockJobs(batchSize);
 
-      for (const job of jobs) {
-        processed++;
-        try {
-          await this.processJob(job);
-          await markJobCompleted(job.id);
-          succeeded++;
-        } catch (err: unknown) {
-          const errorMsg = err instanceof Error ? err.message : String(err);
-          logger.error("Background job processing failed", err, {
-            jobId: job.id,
-            jobType: job.job_type,
-          });
-          await markJobFailed(job.id, errorMsg, true);
-          failed++;
+        for (const job of jobs) {
+          processed++;
+          try {
+            await this.processJob(job);
+            await markJobCompleted(job.id);
+            succeeded++;
+          } catch (err: unknown) {
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            logger.error("Background job processing failed", err, {
+              jobId: job.id,
+              jobType: job.job_type,
+            });
+            await markJobFailed(job.id, errorMsg, true);
+            failed++;
+          }
         }
+      } finally {
+        this.isRunning = false;
+        this.activeRun = null;
       }
-    } finally {
-      this.isRunning = false;
-    }
 
-    return { processed, succeeded, failed };
+      return { processed, succeeded, failed };
+    })();
+
+    this.activeRun = runPromise;
+    return runPromise;
   }
 }
 

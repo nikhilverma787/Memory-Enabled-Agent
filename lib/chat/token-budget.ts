@@ -28,7 +28,10 @@ export interface TokenBudgetConfig {
 
 const MODEL_CONTEXT_WINDOWS: Array<{ match: RegExp; contextTokens: number }> = [
   { match: /gemini-2\.|gemini-3\.|gemini-1\.5/i, contextTokens: 1048576 },
-  { match: /claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-.*-4-/i, contextTokens: 200000 },
+  {
+    match: /claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-.*-4-/i,
+    contextTokens: 200000,
+  },
   { match: /gpt-4o|gpt-4\.1|gpt-5|o1|o3|o4/i, contextTokens: 128000 },
   { match: /gpt-4-turbo/i, contextTokens: 128000 },
   { match: /gpt-3\.5/i, contextTokens: 16385 },
@@ -292,9 +295,7 @@ export function compactMessagesForModelBudget(
   while (estimateMessagesTokens(compacted) > allowedTokens && idx < compacted.length) {
     const msg = compacted[idx];
     const isProtectedUser =
-      msg.role === "user" &&
-      !msg.content.startsWith("Observation:") &&
-      idx === latestUserIdx;
+      msg.role === "user" && !msg.content.startsWith("Observation:") && idx === latestUserIdx;
     if (msg.role === "system" || isProtectedUser || idx >= latestUserIdx) {
       idx++;
       continue;

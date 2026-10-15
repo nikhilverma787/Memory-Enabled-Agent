@@ -252,14 +252,14 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     const registry = new ToolRegistry();
     registry.registerGmailTools();
     const manageTool = registry.get("manage_memory");
-    expect(manageTool?.isApprovalRequired?.({ userId: "u-1", tainted: false }, { action: "create" })).toBe(
-      false
-    );
-    expect(manageTool?.isApprovalRequired?.({ userId: "u-1", tainted: true }, { action: "create" })).toBe(
-      true
-    );
-    expect(manageTool?.isApprovalRequired?.({ userId: "u-1", tainted: true }, { action: "list" })).toBe(
-      false
-    );
+    expect(
+      manageTool?.isApprovalRequired?.({ userId: "u-1", tainted: false }, { action: "create" })
+    ).toBe(false);
+    expect(
+      manageTool?.isApprovalRequired?.({ userId: "u-1", tainted: true }, { action: "create" })
+    ).toBe(true);
+    expect(
+      manageTool?.isApprovalRequired?.({ userId: "u-1", tainted: true }, { action: "list" })
+    ).toBe(false);
   });
 });

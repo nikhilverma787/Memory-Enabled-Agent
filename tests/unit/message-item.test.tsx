@@ -76,7 +76,11 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
           {
             step: 1,
             toolCalls: [
-              { name: "gmail_search_emails", arguments: {}, result: { status: "success", result: {} } },
+              {
+                name: "gmail_search_emails",
+                arguments: {},
+                result: { status: "success", result: {} },
+              },
               {
                 name: "gmail_create_draft",
                 arguments: { to: "alex@example.com" },

@@ -132,9 +132,7 @@ Only extract durable facts or explicit preferences/corrections. Return {"facts":
         .replace(/[^a-z0-9_]/g, "_")
         .replace(/^_|_$/g, "")
         .slice(0, 32);
-      const key = CLOSED_MEMORY_KEYS.has(rawKey)
-        ? rawKey
-        : `fact_${normalizedSuffix || "general"}`;
+      const key = CLOSED_MEMORY_KEYS.has(rawKey) ? rawKey : `fact_${normalizedSuffix || "general"}`;
 
       results.push({
         content: f.value,
@@ -364,7 +362,8 @@ export async function extractAndSaveMemoriesInline(
 
         if (targetMemoryId) {
           try {
-            const vector = precomputedVector || (await embeddingService.generateEmbedding(fact.content));
+            const vector =
+              precomputedVector || (await embeddingService.generateEmbedding(fact.content));
             if (vector && vector.length === expectedDims) {
               const vectorStr = `[${vector.join(",")}]`;
               await query(

@@ -16,16 +16,16 @@ A full-stack Next.js 15 + TypeScript conversational AI platform featuring a Lang
 
 ## Key Capabilities
 
-- **LangGraph.js Agent Runtime (`lib/agent/runtime.ts`)**: Typed `StateGraph` (`understand_objective → agent_decision ⇄ invoke_tools → complete_task`) with native `tool_calls` + `role: "tool"` formatting, JSON/ReAct fallback parsing, non-adjacent loop detection, step/tool/timeout limits, and SSE progress streaming (`/api/v1/chat/stream`).
-- **Model-Aware Token Budgeting (`lib/chat/token-budget.ts`)**: Accounts for system prompt, agent instructions, tool JSON schemas, recent messages, memories, and cross-session excerpts upfront, and compacts older tool observations between multi-step iterations.
+- **LangGraph.js Agent Runtime (`lib/agent/runtime.ts`)**: Typed `StateGraph` (`understand_objective → agent_decision ⇄ invoke_tools → complete_task`) with native `tool_calls` + `role: "tool"` formatting, JSON/ReAct fallback parsing, non-adjacent loop detection, step/tool/timeout limits, and real-time SSE agent progress streaming (`/api/v1/chat/stream`, delivering resolved answers in chunked events).
+- **Model-Aware Token Budgeting (`lib/chat/token-budget.ts`)**: Accounts for system prompt, session summary, agent instructions, tool JSON schemas, recent messages, memories, and cross-session excerpts upfront, and compacts older tool observations between multi-step iterations while protecting the current user turn by role.
 - **Hybrid Memory & Cross-Session Retrieval**:
-  - **Long-term memories**: Structured LLM fact extraction with `confidence >= 0.70` in the background worker (plus whole-word heuristic fallback in `mock` mode), key-based atomic superseding (`idx_memories_one_active_per_key`), and hybrid vector + FTS retrieval (`retrieveRelevantMemoriesForContext`).
-  - **Cross-session search**: Native `pgvector` HNSW-compatible CTE (`<=>`) scoped by `embedding_model`, falling back to PL/pgSQL `cosine_distance(float8[], float8[])` and GIN `websearch_to_tsquery` / `to_tsquery` FTS.
+  - **Long-term memories**: Structured Zod-validated LLM fact extraction (`confidence >= 0.70`, evidence-quote grounding, semantic near-duplicate dedup, plus whole-word heuristic fallback in `mock` mode), key-based atomic superseding (`idx_memories_one_active_per_key`), and tenant-first vector + Unicode FTS hybrid retrieval (`retrieveRelevantMemoriesForContext`).
+  - **Cross-session search**: Native `pgvector` per-tenant vector retrieval scoped by `embedding_model`, falling back to PL/pgSQL `cosine_distance(float8[], float8[])` and GIN `websearch_to_tsquery` / `to_tsquery` FTS.
 - **Human-in-the-Loop Approvals (`lib/agent/approval/approval-service.ts`)**:
-  - Sensitive actions (`gmail_create_draft`, `gmail_trash_email`, `gmail_archive_email`, `gmail_delete_draft`) require explicit user approval stored in `public.pending_actions` with canonical SHA-256 `content_hash` verification.
-  - Enforced inside `ToolExecutor.executeTool` across **both** the chat graph and `/api/v1/mcp` (`gmail_send_email` is not registered as a callable tool; email dispatch occurs exclusively via `POST /api/v1/actions/:id/approve` with `contentHash`).
-- **Streamable HTTP MCP Server (`app/api/v1/mcp/route.ts`)**: Supports `initialize`, `notifications/*` (HTTP 202), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (returning `isError: true` on tool failures), `Mcp-Session-Id`, and JSON-RPC batches.
-- **Background Worker (`scripts/worker.ts`)**: Standalone polling worker (`npm run worker`) using `FOR UPDATE SKIP LOCKED` leasing, stale-lease recovery, and exponential backoff (`2s, 8s, 32s`) for `memory_extraction`, `turn_indexing`, and `memory_indexing`.
+  - `gmail_create_draft` prepares drafts cleanly without sending; sensitive mutations (**dispatching emails** via `POST /api/v1/actions/:id/approve`, `gmail_trash_email`, `gmail_archive_email`, `gmail_delete_draft`, and taint-gated memory writes after reading untrusted emails) require explicit interactive approval stored in `public.pending_actions` with canonical SHA-256 `content_hash` verification.
+  - Enforced inside `ToolExecutor.executeTool` across **both** the chat graph and `/api/v1/mcp` (`gmail_send_email` is not registered as a callable tool; `/approve` rejects MCP Bearer tokens and requires an interactive cookie session + same-origin `Origin`).
+- **Streamable HTTP MCP Server (`app/api/v1/mcp/route.ts`)**: Stateless Streamable HTTP built on `@modelcontextprotocol/sdk`, supporting `initialize`, `notifications/*` (HTTP 202), `ping`, `tools/list` (with `readOnlyHint`/`destructiveHint` annotations), `tools/call` (returning `isError: true` on tool failures), and JSON-RPC batches.
+- **Background Worker (`scripts/worker.ts`)**: Standalone polling worker (`npm run worker`) using `FOR UPDATE SKIP LOCKED` leasing, stale-lease recovery, and exponential backoff (`2s, 8s`; `max_retries=3` before dead-lettering) for `memory_extraction`, `turn_indexing`, `memory_indexing`, and `session_summarization`.
 - **Tool Catalog**: **6 built-in tools** (`search_conversation_history`, `get_user_context`, `manage_memory`, `list_sessions`, `calculate`, `retrieve_memories`) and **12 Gmail tools** (`gmail_search_emails`, `gmail_get_email`, `gmail_get_thread`, `gmail_list_drafts`, `gmail_create_draft`, `gmail_update_draft`, `gmail_delete_draft`, `gmail_get_labels`, `gmail_archive_email`, `gmail_trash_email`, `gmail_mark_read`, `gmail_mark_unread`) when `GMAIL_MCP_ENABLED=true` (**18 total**), all validated with Zod schemas (`validationSchema`).
 
 ---
@@ -34,7 +34,7 @@ A full-stack Next.js 15 + TypeScript conversational AI platform featuring a Lang
 
 ### Option A: Single-Command Docker Stack (Recommended)
 
-Start PostgreSQL (`pgvector`), run all 12 migrations, and boot the backend (`:3000`), frontend (`:3001`), and background worker in one command:
+Start PostgreSQL (`pgvector`), run all 13 migrations, and boot the backend (`:3000`), frontend (`:3001`), and background worker in one command:
 
 ```bash
 npm run docker:init   # generates random AUTH_SECRET / ENCRYPTION_SECRET in gitignored .env
@@ -91,7 +91,7 @@ LLM_MODEL=gpt-4o-mini
 # LLM_MODEL=llama3.1
 ```
 
-### 3. Install dependencies and apply all 12 migrations
+### 3. Install dependencies and apply all 13 migrations
 
 ```bash
 npm install
