@@ -73,7 +73,9 @@ export function SignupPageView() {
             label="Password"
             type="password"
             required
-            placeholder="At least 6 characters"
+            minLength={8}
+            maxLength={128}
+            placeholder="At least 8 characters"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />

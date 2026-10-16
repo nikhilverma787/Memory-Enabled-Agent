@@ -107,7 +107,18 @@ export class ApiClient {
 
         if (!response.ok) {
           const errPayload = data?.error;
-          const message = errPayload?.message || response.statusText || "Request failed";
+          let fieldDetail: string | undefined;
+          const fieldErrors = errPayload?.details?.fieldErrors;
+          if (fieldErrors && typeof fieldErrors === "object") {
+            const firstFieldMessages = Object.values(
+              fieldErrors as Record<string, string[] | undefined>
+            ).find((arr) => Array.isArray(arr) && arr.length > 0);
+            if (firstFieldMessages?.[0]) {
+              fieldDetail = firstFieldMessages[0];
+            }
+          }
+          const message =
+            fieldDetail || errPayload?.message || response.statusText || "Request failed";
           const code = errPayload?.code || `HTTP_${response.status}`;
           throw new ApiClientError(
             message,

@@ -159,16 +159,7 @@ export class AuthService {
       };
     }
 
-    // 2. In production, local dev authentication cannot silently become a fallback
-    if (
-      process.env.NODE_ENV === "production" &&
-      process.env.PLAYWRIGHT_TEST !== "true" &&
-      process.env.ALLOW_DEV_AUTH !== "true"
-    ) {
-      throw ApiError.unauthorized("Invalid email or password", ApiErrorCode.INVALID_CREDENTIALS);
-    }
-
-    // 3. Fall back to local users table credentials check (dev/test environments only)
+    // 2. Local PostgreSQL PBKDF2-SHA512 authentication when Supabase Auth is not configured
     const result = await query(
       `SELECT id, email, password_hash, display_name FROM public.users WHERE email = $1 LIMIT 1`,
       [normalizedEmail]

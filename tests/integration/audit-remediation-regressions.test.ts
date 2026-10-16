@@ -1,5 +1,5 @@
 import crypto, { randomUUID } from "crypto";
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { query, closeDbPool } from "@/lib/db/client";
 import { signSessionToken, requireUser } from "@/lib/auth/require-user";
 import { resetEnvCacheForTest } from "@/lib/env";
@@ -778,9 +778,15 @@ describe("Audit Remediation End-to-End Integration Regressions", () => {
       }
       expect(hit429).toBe(true);
 
-      // New password logs in successfully
-      const loginOk = await authService.login({ email, password: "RotatedPassword456!" });
-      expect(loginOk.user.id).toBe(uid);
+      // New password logs in successfully even when NODE_ENV=production and ALLOW_DEV_AUTH=false
+      vi.stubEnv("NODE_ENV", "production");
+      process.env.ALLOW_DEV_AUTH = "false";
+      try {
+        const loginOk = await authService.login({ email, password: "RotatedPassword456!" });
+        expect(loginOk.user.id).toBe(uid);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     } finally {
       await query(`DELETE FROM public.users WHERE id = $1`, [uid]);
       await query(`DELETE FROM public.rate_limit_buckets WHERE key LIKE 'auth:reset-password%'`);
