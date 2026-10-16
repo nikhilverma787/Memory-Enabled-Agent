@@ -16,7 +16,7 @@ import { ApiError } from "@/lib/api/api-error";
 import { estimateTokenCostUsd } from "@/lib/observability/tracer";
 
 describe("Agent Core Loop & AI Engineering Regression Tests", () => {
-  it("C-1: does NOT duplicate context messages in understand_objective", async () => {
+  it("does NOT duplicate context messages in understand_objective", async () => {
     let seenMessages: ChatMessage[] = [];
     const mockProvider = new MockLLMProvider({
       id: "c1-mock",
@@ -55,7 +55,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     expect(state.messages).toHaveLength(4);
   });
 
-  it("H-2: retrying the same clientTurnId via AgentRuntime does NOT accumulate messages or state", async () => {
+  it("retrying the same clientTurnId via AgentRuntime does NOT accumulate messages or state", async () => {
     const observedCounts: number[] = [];
     const mockProvider = new MockLLMProvider({
       id: "h2-mock",
@@ -103,7 +103,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     expect(observedCounts).toEqual([2, 2]);
   });
 
-  it("M-6: counts total tool executions (not distinct names) and detects non-adjacent loops", async () => {
+  it("counts total tool executions (not distinct names) and detects non-adjacent loops", async () => {
     let callIdx = 0;
     const mockProvider = new MockLLMProvider({
       id: "m6-mock",
@@ -164,7 +164,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     expect(res.content).toContain("System Guardrail");
   });
 
-  it("M-7 & L-2: emits native tool_calls + role=tool messages and tracks actual provider/model", async () => {
+  it("emits native tool_calls + role=tool messages and tracks actual provider/model", async () => {
     let secondCallMessages: ChatMessage[] = [];
     const mockProvider = new MockLLMProvider({
       id: "native-provider",
@@ -239,7 +239,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     expect(toolRoleMsg?.content).toContain("42");
   });
 
-  it("L-1: safe recursive-descent arithmetic parser handles precedence and rejects non-finite results", () => {
+  it("safe recursive-descent arithmetic parser handles precedence and rejects non-finite results", () => {
     expect(evaluateArithmeticExpression("2 + 3 * 4")).toBe(14);
     expect(evaluateArithmeticExpression("(100 - 20) / 4")).toBe(20);
     expect(evaluateArithmeticExpression("2 ^ 3 ^ 2")).toBe(512);
@@ -248,7 +248,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     expect(() => evaluateArithmeticExpression("process.exit(1)")).toThrow();
   });
 
-  it("H-3: extractDurableFacts uses whole-word matching and avoids substring key collisions", () => {
+  it("extractDurableFacts uses whole-word matching and avoids substring key collisions", () => {
     const feedbackFacts = extractDurableFacts("I prefer feedback in bullet points");
     expect(feedbackFacts.some((f) => f.key === "pref_database")).toBe(false);
 
@@ -260,7 +260,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     expect(dbFacts[0].confidence).toBeGreaterThanOrEqual(0.7);
   });
 
-  it("H-4: enforceTokenBudget throws ApiError (400) and compactMessagesForModelBudget truncates old observations", () => {
+  it("enforceTokenBudget throws ApiError (400) and compactMessagesForModelBudget truncates old observations", () => {
     expect(() =>
       enforceTokenBudget("SYS", [], [], [], "A".repeat(8000), {
         maxContextTokens: 500,
@@ -374,7 +374,7 @@ describe("Agent Core Loop & AI Engineering Regression Tests", () => {
     }
   });
 
-  it("M-7: returns final answer directly without extra synthesis call when solved on maxSteps", async () => {
+  it("returns final answer directly without extra synthesis call when solved on maxSteps", async () => {
     let llmCalls = 0;
     const reg = new ProviderRegistry();
     reg.register(

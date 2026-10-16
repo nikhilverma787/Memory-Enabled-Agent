@@ -1,5 +1,6 @@
 import { requireUser } from "@/lib/auth/require-user";
 import { gmailService } from "@/lib/integrations/gmail/gmail-service";
+import { gmailOAuth } from "@/lib/integrations/gmail/gmail-oauth";
 import { approvalService } from "@/lib/agent/approval/approval-service";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
@@ -36,6 +37,7 @@ export const POST = withApiHandler(async (req: Request) => {
   }
 
   // Register persistent Human-in-the-Loop pending action
+  const connStatus = await gmailOAuth.getConnectionStatus(user.id).catch(() => null);
   const action = await approvalService.createPendingAction({
     userId: user.id,
     actionType: "gmail_send_email",
@@ -47,6 +49,7 @@ export const POST = withApiHandler(async (req: Request) => {
       bcc: body.bcc,
       threadId: body.threadId,
       draftId,
+      accountEmail: connStatus?.email || undefined,
     },
   });
 
@@ -55,7 +58,6 @@ export const POST = withApiHandler(async (req: Request) => {
       actionId: action.id,
       draftId,
       status: action.status,
-      contentHash: action.content_hash,
       preview: {
         to: body.to,
         subject: body.subject,

@@ -77,14 +77,21 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
     );
     expect(unauthDiag.status).toBe(401);
 
-    const diagReq = createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET");
-    const diagRes = await handleDiagnosticsGet(diagReq);
-    expect(diagRes.status).toBe(200);
-    const diagData = await diagRes.json();
-    expect(diagData.services.database.status).toBe("connected");
-    expect(diagData.services.database.pgvector).toBeDefined();
-    expect(diagData.services.llm).toBeDefined();
-    expect(diagData.services.embeddings).toBeDefined();
+    const prevAdmins = process.env.ADMIN_EMAILS;
+    process.env.ADMIN_EMAILS = "api_tester@test.local";
+    try {
+      const diagReq = createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET");
+      const diagRes = await handleDiagnosticsGet(diagReq);
+      expect(diagRes.status).toBe(200);
+      const diagData = await diagRes.json();
+      expect(diagData.services.database.status).toBe("connected");
+      expect(diagData.services.database.pgvector).toBeDefined();
+      expect(diagData.services.llm).toBeDefined();
+      expect(diagData.services.embeddings).toBeDefined();
+    } finally {
+      if (prevAdmins === undefined) delete process.env.ADMIN_EMAILS;
+      else process.env.ADMIN_EMAILS = prevAdmins;
+    }
   });
 
   it("should return complete conversation-exchanges with accurate original timestamps in history search", async () => {
@@ -262,7 +269,7 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
     const toolsData = await toolsRes.json();
     const toolNames = toolsData.result.tools.map((t: { name: string }) => t.name);
     expect(toolNames).toContain("search_conversation_history");
-    expect(toolNames).toContain("get_user_context");
+    expect(toolNames).not.toContain("get_user_context");
     expect(toolNames).toContain("manage_memory");
     expect(toolNames).toContain("list_sessions");
 
@@ -286,7 +293,7 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
     const resultObj = JSON.parse(callMemData.result.content[0].text);
     expect(resultObj.memory.content).toBe("Always format responses in Markdown");
 
-    // 4. tools/call: get_user_context
+    // 4. tools/call: get_user_context must never expose full prompt/messages over MCP
     const callCtxReq = createAuthedRequest("http://localhost/api/v1/mcp", "POST", {
       jsonrpc: "2.0",
       id: "req-call-ctx",
@@ -302,7 +309,10 @@ describe("API-First Advanced Features: Context, History Exchanges, MCP, and Memo
     expect(callCtxRes.status).toBe(200);
     const callCtxData = await callCtxRes.json();
     const ctxObj = JSON.parse(callCtxData.result.content[0].text);
-    expect(Array.isArray(ctxObj.messages)).toBe(true);
+    expect(ctxObj.messages).toBeUndefined();
+    expect(ctxObj.systemPrompt).toBeUndefined();
+    expect(ctxObj.owned).toBe(true);
+    expect(ctxObj.counts).toBeDefined();
   });
 
   it("should retrieve failed-embedding turns using Full-Text Search fallback", async () => {

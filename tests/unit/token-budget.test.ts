@@ -84,7 +84,7 @@ describe("Token Budget Enforcement", () => {
     ).toThrow(/too large/);
   });
 
-  it("M-6: role-aware compaction preserves latest user question and maps Gemini 2.5/3 to 1M context", () => {
+  it("role-aware compaction preserves latest user question and maps Gemini 2.5/3 to 1M context", () => {
     expect(getModelContextWindow("gemini-3.5-flash-lite")).toBe(1048576);
     expect(getModelContextWindow("gemini-2.5-flash")).toBe(1048576);
 

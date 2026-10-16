@@ -17,7 +17,7 @@ const ExtractedFactSchema = z.object({
   value: z.string().trim().min(1),
   category: z.enum(["global", "contextual"]).catch("global"),
   confidence: z.coerce.number().min(0).max(1),
-  evidence_quote: z.string().optional(),
+  evidence_quote: z.string().trim().min(3),
   is_correction: z.boolean().optional().default(false),
 });
 
@@ -56,14 +56,54 @@ const CLOSED_MEMORY_KEYS = new Set([
   "user_goal",
 ]);
 
+const MULTI_VALUE_BASE_KEYS = new Set([
+  "pref_database",
+  "pref_cache",
+  "pref_programming_language",
+  "pref_framework",
+  "pref_cloud",
+  "project_constraint",
+]);
+
+function deriveValueSlug(content: string): string {
+  return content
+    .toLowerCase()
+    .replace(/^user preference(?:\s*\(updated\))?:\s*/i, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 24);
+}
+
+function normalizeExtractedKey(rawKeyInput: string): string {
+  const rawKey = rawKeyInput.trim().toLowerCase();
+  const colonIdx = rawKey.indexOf(":");
+  if (colonIdx > 0) {
+    const base = rawKey.slice(0, colonIdx);
+    const suffix = rawKey
+      .slice(colonIdx + 1)
+      .replace(/[^a-z0-9_]/g, "_")
+      .replace(/^_|_$/g, "")
+      .slice(0, 28);
+    if (CLOSED_MEMORY_KEYS.has(base) && suffix.length > 0) {
+      return `${base}:${suffix}`;
+    }
+  }
+  const normalizedSuffix = rawKey
+    .replace(/^(?:fact_)+/, "")
+    .replace(/[^a-z0-9_]/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 32);
+  return CLOSED_MEMORY_KEYS.has(rawKey) ? rawKey : `fact_${normalizedSuffix || "general"}`;
+}
+
 function isGroundedInUserMessage(userMessage: string, evidenceQuote?: string): boolean {
-  if (!evidenceQuote || !evidenceQuote.trim()) return true;
+  if (!evidenceQuote || evidenceQuote.trim().length < 3) return false;
   const normalizedUser = userMessage.toLowerCase();
   const normalizedQuote = evidenceQuote.trim().toLowerCase();
   if (normalizedUser.includes(normalizedQuote)) return true;
 
   const quoteWords = normalizedQuote.split(/\s+/).filter((w) => w.length >= 3);
-  if (quoteWords.length === 0) return true;
+  if (quoteWords.length === 0) return false;
   const hits = quoteWords.filter((w) => normalizedUser.includes(w)).length;
   return hits / quoteWords.length >= 0.6;
 }
@@ -103,47 +143,50 @@ Return ONLY valid JSON matching:
 Only extract durable facts or explicit preferences/corrections. Return {"facts": []} for questions, greetings, or transient tasks.`;
 
   try {
-    const res = await llmRouter.generate({
-      messages: [
-        { role: "system", content: systemPrompt },
-        {
-          role: "user",
-          content: `User message: ${trimmed}\n${assistantMessage ? `Assistant reply: ${assistantMessage.slice(0, 500)}` : ""}`,
-        },
-      ],
-      temperature: 0,
-      maxOutputTokens: 500,
-    });
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await llmRouter.generate({
+          messages: [
+            { role: "system", content: systemPrompt },
+            {
+              role: "user",
+              content: `User message: ${trimmed}\n${assistantMessage ? `Assistant reply: ${assistantMessage.slice(0, 500)}` : ""}`,
+            },
+          ],
+          temperature: 0,
+          maxOutputTokens: 500,
+          responseFormat: { type: "json_object" },
+        });
 
-    const jsonMatch = res.content.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      throw new Error("LLM memory extraction returned non-JSON response");
+        const jsonMatch = res.content.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) {
+          throw new Error("LLM memory extraction returned non-JSON response");
+        }
+
+        const parsed = ExtractedFactsResponseSchema.parse(JSON.parse(jsonMatch[0]));
+        const results: ExtractedMemoryItem[] = [];
+        for (const f of parsed.facts) {
+          if (f.confidence < MEMORY_CONFIDENCE_THRESHOLD) continue;
+          if (!isGroundedInUserMessage(trimmed, f.evidence_quote)) continue;
+
+          const key = normalizeExtractedKey(f.key);
+
+          results.push({
+            content: f.value,
+            key,
+            category: f.category,
+            confidence: f.confidence,
+            evidenceQuote: f.evidence_quote,
+            isCorrection: f.is_correction,
+          });
+        }
+        return results;
+      } catch (attemptErr) {
+        lastError = attemptErr;
+      }
     }
-
-    const parsed = ExtractedFactsResponseSchema.parse(JSON.parse(jsonMatch[0]));
-    const results: ExtractedMemoryItem[] = [];
-    for (const f of parsed.facts) {
-      if (f.confidence < MEMORY_CONFIDENCE_THRESHOLD) continue;
-      if (!isGroundedInUserMessage(trimmed, f.evidence_quote)) continue;
-
-      const rawKey = f.key.trim().toLowerCase();
-      const normalizedSuffix = rawKey
-        .replace(/^(?:fact_)+/, "")
-        .replace(/[^a-z0-9_]/g, "_")
-        .replace(/^_|_$/g, "")
-        .slice(0, 32);
-      const key = CLOSED_MEMORY_KEYS.has(rawKey) ? rawKey : `fact_${normalizedSuffix || "general"}`;
-
-      results.push({
-        content: f.value,
-        key,
-        category: f.category,
-        confidence: f.confidence,
-        evidenceQuote: f.evidence_quote,
-        isCorrection: f.is_correction,
-      });
-    }
-    return results;
+    throw lastError;
   } catch (err) {
     if (throwOnError) {
       throw err;
@@ -261,18 +304,45 @@ export async function extractAndSaveMemoriesInline(
     const expectedDims = embeddingService.getDimensions();
     const currentModel = embeddingService.getModelName?.() || null;
 
+    const hasAdditiveCue = /\b(also|in addition|as well|alongside|besides)\b/i.test(userMessage);
+
     for (const fact of facts) {
       try {
-        const existingActive = await listMemoriesForUser(userId, {
+        let resolvedKey = fact.key;
+        let existingActive = await listMemoriesForUser(userId, {
           status: "active",
-          key: fact.key,
+          key: resolvedKey,
         });
 
         let targetMemoryId: string | null = null;
         let precomputedVector: number[] | null = null;
 
+        if (
+          existingActive.length > 0 &&
+          !fact.isCorrection &&
+          hasAdditiveCue &&
+          MULTI_VALUE_BASE_KEYS.has(resolvedKey) &&
+          existingActive[0].content !== fact.content
+        ) {
+          // Additive multi-valued preference (e.g. "I also code in Python"): preserve both!
+          const valueSlug = deriveValueSlug(fact.content);
+          if (valueSlug) {
+            resolvedKey = `${resolvedKey}:${valueSlug}`;
+            existingActive = await listMemoriesForUser(userId, {
+              status: "active",
+              key: resolvedKey,
+            });
+          }
+        }
+
         if (existingActive.length > 0) {
           if (existingActive[0].content === fact.content) {
+            continue;
+          }
+
+          // Guard stronger active memories against weaker non-correction extractions
+          const existingConfidence = existingActive[0].confidence ?? 1.0;
+          if (!fact.isCorrection && fact.confidence + 0.05 < existingConfidence) {
             continue;
           }
 
@@ -281,14 +351,21 @@ export async function extractAndSaveMemoriesInline(
             existingActive[0].id,
             fact.content,
             fact.category,
-            fact.key,
-            fact.confidence
+            resolvedKey,
+            fact.confidence,
+            undefined,
+            {
+              provenance: "extraction",
+              sourceEvidence: fact.evidenceQuote || null,
+              tainted: false,
+              confirmed: true,
+            }
           );
           if (superseded) {
             targetMemoryId = superseded.id;
             logger.info("Superseded outdated memory with corrected fact", {
               userId,
-              key: fact.key,
+              key: resolvedKey,
               oldId: existingActive[0].id,
               newId: superseded.id,
             });
@@ -305,14 +382,14 @@ export async function extractAndSaveMemoriesInline(
           }
 
           // Semantic near-duplicate deduplication for free-form fact_* keys (dist <= 0.15)
-          if (fact.key.startsWith("fact_")) {
+          if (resolvedKey.startsWith("fact_")) {
             try {
               const candidateVec = await embeddingService.generateEmbedding(fact.content);
               if (candidateVec && candidateVec.length === expectedDims) {
                 precomputedVector = candidateVec;
                 const vectorStr = `[${candidateVec.join(",")}]`;
-                const dupRes = await query<{ id: string; content: string }>(
-                  `SELECT id, content
+                const dupRes = await query<{ id: string; content: string; confidence: number }>(
+                  `SELECT id, content, confidence
                    FROM public.memories
                    WHERE user_id = $1
                      AND status = 'active'
@@ -325,13 +402,26 @@ export async function extractAndSaveMemoriesInline(
                 );
                 if (dupRes.rows.length > 0) {
                   if (dupRes.rows[0].content === fact.content) continue;
+                  if (
+                    !fact.isCorrection &&
+                    fact.confidence + 0.05 < (dupRes.rows[0].confidence ?? 1.0)
+                  ) {
+                    continue;
+                  }
                   const supersededDup = await supersedeMemoryForUser(
                     userId,
                     dupRes.rows[0].id,
                     fact.content,
                     fact.category,
-                    fact.key,
-                    fact.confidence
+                    resolvedKey,
+                    fact.confidence,
+                    undefined,
+                    {
+                      provenance: "extraction",
+                      sourceEvidence: fact.evidenceQuote || null,
+                      tainted: false,
+                      confirmed: true,
+                    }
                   );
                   if (supersededDup) {
                     targetMemoryId = supersededDup.id;
@@ -346,14 +436,18 @@ export async function extractAndSaveMemoriesInline(
           if (!targetMemoryId) {
             const created = await createMemoryForUser(userId, fact.content, {
               category: fact.category,
-              key: fact.key,
+              key: resolvedKey,
               sourceSessionId: sessionId,
               confidence: fact.confidence,
+              provenance: "extraction",
+              sourceEvidence: fact.evidenceQuote || null,
+              tainted: false,
+              confirmed: true,
             });
             targetMemoryId = created.id;
             logger.info("Created new user memory", {
               userId,
-              key: fact.key,
+              key: resolvedKey,
               memoryId: created.id,
               confidence: fact.confidence,
             });

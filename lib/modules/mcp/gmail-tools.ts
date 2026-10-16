@@ -361,6 +361,17 @@ export const GMAIL_TOOLS: ToolDefinition[] = [
 
       // Keep human-in-the-loop approval state synchronized with the updated draft
       const targetDraftId = updated.id || draftId;
+      let accountEmail: string | undefined;
+      try {
+        const { gmailOAuth } = await import("@/lib/integrations/gmail/gmail-oauth");
+        const status = await gmailOAuth.getConnectionStatus(ctx.userId);
+        if (status.email) {
+          accountEmail = status.email;
+        }
+      } catch {
+        // Non-critical if account email lookup fails
+      }
+
       await approvalService.supersedeDraftPendingActions(ctx.userId, targetDraftId);
       const newAction = await approvalService.createPendingAction({
         userId: ctx.userId,
@@ -374,6 +385,7 @@ export const GMAIL_TOOLS: ToolDefinition[] = [
           bcc,
           threadId: updated.message?.threadId,
           draftId: targetDraftId,
+          accountEmail,
         },
       });
 
@@ -383,7 +395,7 @@ export const GMAIL_TOOLS: ToolDefinition[] = [
         actionId: newAction.id,
         actionType: "gmail_send_email",
         draft: updated,
-        preview: { to, subject, body, cc, bcc },
+        preview: { to, subject, body, cc, bcc, accountEmail },
         message: `Draft ${targetDraftId} updated and queued with a fresh approval request.`,
       };
     },

@@ -1,3 +1,4 @@
+import { isIP } from "net";
 import { query } from "@/lib/db/client";
 import { ApiError } from "@/lib/api/api-error";
 
@@ -145,19 +146,32 @@ export class RateLimiter {
 export const rateLimiter = new RateLimiter(60, 60000);
 
 export function getClientIp(req: Request): string {
-  const trustedHops = parseInt(process.env.TRUSTED_PROXY_HOPS || "0", 10);
+  const rawHops = process.env.TRUSTED_PROXY_HOPS || "0";
+  const trustedHops = Number.isInteger(Number(rawHops)) ? parseInt(rawHops, 10) : 0;
+
+  // Never trust forwarded IP headers when no trusted proxy hop is configured
+  if (trustedHops <= 0) {
+    return "direct";
+  }
+
   const xff = req.headers.get("x-forwarded-for");
-  if (trustedHops > 0 && xff) {
-    const ips = xff
+  if (xff) {
+    const parts = xff
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    if (ips.length > 0) {
-      const idx = Math.max(0, ips.length - trustedHops);
-      return ips[idx];
+    if (parts.length > 0 && parts.every((ip) => isIP(ip) !== 0)) {
+      const idx = Math.max(0, parts.length - trustedHops);
+      return parts[idx];
     }
   }
-  return req.headers.get("x-real-ip")?.trim() || "direct";
+
+  const xRealIp = req.headers.get("x-real-ip")?.trim();
+  if (xRealIp && isIP(xRealIp) !== 0) {
+    return xRealIp;
+  }
+
+  return "direct";
 }
 
 export async function enforceRateLimit(

@@ -1,11 +1,11 @@
-import { requireUser } from "@/lib/auth/require-user";
-import { approvalService } from "@/lib/agent/approval/approval-service";
+import { requireInteractiveUser } from "@/lib/auth/require-user";
+import { approvalService, serializeSafePendingAction } from "@/lib/agent/approval/approval-service";
 import { withApiHandler } from "@/lib/api/error-handler";
 import { apiSuccess } from "@/lib/api/responses";
 import { ApiError } from "@/lib/api/api-error";
 
 export const GET = withApiHandler(async (req: Request, context: unknown) => {
-  const user = await requireUser(req);
+  const user = await requireInteractiveUser(req, { requireSameOrigin: false });
   const { params } = context as { params: Promise<{ id: string }> };
   const { id } = await params;
 
@@ -15,19 +15,6 @@ export const GET = withApiHandler(async (req: Request, context: unknown) => {
   }
 
   return apiSuccess({
-    action: {
-      ...action,
-      userId: action.user_id,
-      sessionId: action.session_id,
-      actionType: action.action_type,
-      contentHash: action.content_hash,
-      executionResult: action.execution_result,
-      errorMessage: action.error_message,
-      expiresAt: action.expires_at,
-      approvedAt: action.approved_at,
-      executedAt: action.executed_at,
-      createdAt: action.created_at,
-      updatedAt: action.updated_at,
-    },
+    action: serializeSafePendingAction(action),
   });
 });

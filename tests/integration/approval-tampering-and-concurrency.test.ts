@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { query } from "@/lib/db/client";
 import { approvalService } from "@/lib/agent/approval/approval-service";
 import { gmailOAuth, createMockOAuthTokenExchanger } from "@/lib/integrations/gmail/gmail-oauth";
+import { gmailService } from "@/lib/integrations/gmail/gmail-service";
+import { createMockGmailTransport } from "@/tests/helpers/mock-gmail-transport";
 
 describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () => {
   let testUserId: string;
@@ -26,6 +28,7 @@ describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () 
 
     // Connect mock Gmail so execution dispatch succeeds
     gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("approval-sec@gmail.com"));
+    gmailService.setTransport(createMockGmailTransport());
     const { state, nonce } = await gmailOAuth.createAuthorizationUrl(testUserId);
     await gmailOAuth.exchangeCodeForTokens("mock-auth-code-123", state, {
       expectedUserId: testUserId,
@@ -34,6 +37,7 @@ describe("Approval Security: Payload Tampering, Replay & Concurrency Suite", () 
   });
 
   afterEach(async () => {
+    gmailService.resetTransport();
     if (testUserId) {
       await query(`DELETE FROM public.users WHERE id = $1`, [testUserId]);
     }

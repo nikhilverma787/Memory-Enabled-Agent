@@ -3,6 +3,8 @@ import { query } from "@/lib/db/client";
 import { getToolRegistry } from "@/lib/agent/tools/registry";
 import { ToolExecutionContext } from "@/lib/agent/types";
 import { gmailOAuth, createMockOAuthTokenExchanger } from "@/lib/integrations/gmail/gmail-oauth";
+import { gmailService } from "@/lib/integrations/gmail/gmail-service";
+import { createMockGmailTransport } from "@/tests/helpers/mock-gmail-transport";
 
 describe("Gmail MCP Complete Draft Lifecycle & Tools Suite", () => {
   let testUserId: string;
@@ -28,6 +30,7 @@ describe("Gmail MCP Complete Draft Lifecycle & Tools Suite", () => {
 
     // Connect mock Gmail for testUserId
     gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("draft-test@gmail.com"));
+    gmailService.setTransport(createMockGmailTransport());
     const { state, nonce } = await gmailOAuth.createAuthorizationUrl(testUserId);
     await gmailOAuth.exchangeCodeForTokens("mock-auth-code-123", state, {
       expectedUserId: testUserId,
@@ -41,6 +44,7 @@ describe("Gmail MCP Complete Draft Lifecycle & Tools Suite", () => {
   });
 
   afterEach(async () => {
+    gmailService.resetTransport();
     if (testUserId) {
       await query(`DELETE FROM public.users WHERE id = $1`, [testUserId]);
     }

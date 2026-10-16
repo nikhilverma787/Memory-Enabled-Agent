@@ -16,23 +16,33 @@ function getSessionSecret(): string {
   return secret;
 }
 
+export type SessionTokenScope = "interactive" | "mcp";
+
 export interface SessionTokenClaims {
   id: string;
   email: string;
   jti?: string;
+  scope?: SessionTokenScope;
+  iat?: number;
   exp?: number;
 }
 
 /**
- * Signs an HS256 session JWT with a unique jti for revocation support.
+ * Signs an HS256 session JWT with a unique jti and scope for revocation & privilege isolation.
  */
-export function signSessionToken(payload: { id: string; email: string }): string {
+export function signSessionToken(
+  payload: { id: string; email: string },
+  scope: SessionTokenScope = "interactive"
+): string {
   const secret = getSessionSecret();
   const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const nowSec = Math.floor(Date.now() / 1000);
   const claims: SessionTokenClaims = {
     ...payload,
     jti: crypto.randomUUID(),
-    exp: Math.floor(Date.now() / 1000) + 7 * 86400,
+    scope,
+    iat: nowSec,
+    exp: nowSec + 7 * 86400,
   };
   const body = Buffer.from(JSON.stringify(claims)).toString("base64url");
   const signature = crypto
@@ -63,7 +73,14 @@ export function verifySessionToken(token: string): SessionTokenClaims | null {
     if (data.exp && data.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
-    return { id: data.id, email: data.email, jti: data.jti, exp: data.exp };
+    return {
+      id: data.id,
+      email: data.email,
+      jti: data.jti,
+      scope: data.scope,
+      iat: data.iat,
+      exp: data.exp,
+    };
   } catch {
     return null;
   }
@@ -90,6 +107,7 @@ export async function revokeSessionToken(token: string): Promise<void> {
 
 export interface RequireUserOptions {
   allowBearer?: boolean;
+  requiredScope?: SessionTokenScope;
 }
 
 function getAllowedAppOrigins(): Set<string> {
@@ -263,7 +281,19 @@ export async function requireUser(
     throw new AuthenticationError("Invalid or expired session token");
   }
 
-  // Enforce server-side token revocation on logout
+  // Enforce interactive scope when required (rejects MCP-scoped credentials even if passed in Cookie)
+  if (
+    options.requiredScope &&
+    sessionClaims.scope &&
+    sessionClaims.scope !== options.requiredScope
+  ) {
+    throw ApiError.forbidden(
+      "Insufficient credential scope for this operation.",
+      "INTERACTIVE_SESSION_REQUIRED"
+    );
+  }
+
+  // Enforce server-side token revocation on logout & password reset invalidation
   if (sessionClaims.jti) {
     const revoked = await query(
       `SELECT 1 FROM public.revoked_tokens WHERE jti = $1 AND expires_at > now() LIMIT 1`,
@@ -274,6 +304,22 @@ export async function requireUser(
     }
   }
 
+  try {
+    const pwdCheck = await query<{ password_changed_at: string | null }>(
+      `SELECT password_changed_at FROM public.users WHERE id = $1 LIMIT 1`,
+      [sessionClaims.id]
+    );
+    const changedAt = pwdCheck.rows[0]?.password_changed_at;
+    if (changedAt && sessionClaims.iat !== undefined) {
+      if (sessionClaims.iat * 1000 < new Date(changedAt).getTime()) {
+        throw new AuthenticationError("Session expired due to password reset");
+      }
+    }
+  } catch (err) {
+    if (err instanceof AuthenticationError) throw err;
+    // Allow isolated unit tests without users table
+  }
+
   return {
     id: sessionClaims.id,
     email: sessionClaims.email,
@@ -282,18 +328,25 @@ export async function requireUser(
 }
 
 /**
- * Interactive session guard for sensitive human-in-the-loop operations (approve/reject).
- * Rejects Bearer tokens (used by MCP/programmatic clients) and enforces same-origin requests.
+ * Interactive session guard for sensitive human-in-the-loop operations (inspect/approve/reject).
+ * Rejects Bearer tokens and programmatic test headers, validates session scope, and enforces
+ * same-origin checks for state-changing requests.
  */
-export async function requireInteractiveUser(req: Request | NextRequest): Promise<AuthUser> {
+export async function requireInteractiveUser(
+  req: Request | NextRequest,
+  options: { requireSameOrigin?: boolean } = {}
+): Promise<AuthUser> {
+  const { requireSameOrigin = true } = options;
   if (req.headers.get("authorization")) {
     throw ApiError.forbidden(
       "Human-in-the-loop approvals require an interactive browser session; Bearer tokens are not permitted.",
       "INTERACTIVE_SESSION_REQUIRED"
     );
   }
-  assertSameOriginRequest(req);
-  return requireUser(req, { allowBearer: false });
+  if (requireSameOrigin) {
+    assertSameOriginRequest(req);
+  }
+  return requireUser(req, { allowBearer: false, requiredScope: "interactive" });
 }
 
 export async function ensureUserRecord(user: AuthUser): Promise<void> {

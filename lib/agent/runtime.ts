@@ -8,6 +8,7 @@ import { ChatMessage, TokenUsage } from "@/lib/llm/types";
 import { logger } from "@/lib/observability/logger";
 import { TraceCollector } from "@/lib/observability/tracer";
 import { buildAgentGraph } from "./graph/builder";
+import { PostgresCheckpointSaver } from "./graph/checkpoint";
 import { BaseCheckpointSaver } from "@langchain/langgraph";
 
 export type AgentStreamEvent =
@@ -19,6 +20,7 @@ export interface RunAgentInput {
   userId: string;
   sessionId: string;
   clientTurnId?: string;
+  resumeThreadId?: string;
   message: string;
   contextMessages: ChatMessage[];
   config?: AgentConfig;
@@ -91,10 +93,18 @@ export class AgentRuntime {
 
     const graph = this.getCompiledGraph(this.checkpointer);
 
-    // Use a fresh attempt UUID per execution so retries never load corrupted partial checkpoint state
+    // Use a fresh attempt UUID per execution so retries never load corrupted partial checkpoint state,
+    // unless a caller explicitly passes a tenant-verified resumeThreadId to recover a checkpointed run.
     const executionId =
       clientTurnId || `exec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const thread_id = `${userId}:${sessionId}:${executionId}:${crypto.randomUUID()}`;
+    let thread_id = `${userId}:${sessionId}:${executionId}:${crypto.randomUUID()}`;
+    if (input.resumeThreadId) {
+      const expectedPrefix = `${userId}:${sessionId}:`;
+      if (!input.resumeThreadId.startsWith(expectedPrefix)) {
+        throw new Error("Cross-tenant or cross-session checkpoint resume rejected.");
+      }
+      thread_id = input.resumeThreadId;
+    }
     const deadlineMs = start + timeoutMs;
     const graphConfig = {
       configurable: {
@@ -116,12 +126,20 @@ export class AgentRuntime {
       }
     };
 
+    const contextTainted = Boolean(
+      (contextMessages as { tainted?: boolean; diagnostics?: { taintedByUntrustedData?: boolean } })
+        ?.tainted ||
+      (contextMessages as { diagnostics?: { taintedByUntrustedData?: boolean } })?.diagnostics
+        ?.taintedByUntrustedData
+    );
+
     const initialState = {
       userId,
       sessionId,
       clientTurnId,
       objective: message,
       messages: [...contextMessages],
+      taintedByUntrustedData: contextTainted,
       maxSteps,
       maxToolExecutions,
       timeoutMs,
@@ -136,7 +154,7 @@ export class AgentRuntime {
         emitEvent({ type: "status", stage: "understanding", detail: "Analyzing request..." });
         const stream = await graph.stream(initialState, {
           ...graphConfig,
-          streamMode: "updates",
+          streamMode: ["updates", "custom"],
         });
 
         const mergedSteps: AgentStep[] = [];
@@ -146,8 +164,26 @@ export class AgentRuntime {
         const mergedCompletedActions: string[] = [];
         const mergedUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
         let lastChunkTime = Date.now();
+        let streamedContent = "";
 
-        for await (const chunk of stream) {
+        for await (const rawChunk of stream) {
+          const [mode, chunk] = Array.isArray(rawChunk)
+            ? (rawChunk as [string, unknown])
+            : ["updates", rawChunk];
+
+          if (mode === "custom") {
+            const custom = chunk as { type?: string; content?: string } | null;
+            if (
+              custom?.type === "delta" &&
+              typeof custom.content === "string" &&
+              custom.content.length > 0
+            ) {
+              streamedContent += custom.content;
+              emitEvent({ type: "delta", content: custom.content });
+            }
+            continue;
+          }
+
           for (const [nodeName, update] of Object.entries(
             chunk as Record<string, Record<string, unknown>>
           )) {
@@ -213,12 +249,9 @@ export class AgentRuntime {
               });
             } else if (nodeName === "complete_task" || nodeName === "clarification") {
               const text = typeof update.finalResponse === "string" ? update.finalResponse : "";
-              if (text) {
-                // Stream response chunks smoothly for progressive rendering
-                const chunkSize = 48;
-                for (let i = 0; i < text.length; i += chunkSize) {
-                  emitEvent({ type: "delta", content: text.slice(i, i + chunkSize) });
-                }
+              // Only emit final text if provider did not already stream deltas live (e.g. JSON structured answer or clarification fallback)
+              if (text && streamedContent.length === 0) {
+                emitEvent({ type: "delta", content: text });
               }
             }
           }
@@ -237,10 +270,18 @@ export class AgentRuntime {
         )) as Record<string, unknown>;
       }
     } catch (err: unknown) {
+      if (input.signal?.aborted) {
+        logger.info("LangGraph execution cancelled by client abort signal", { sessionId });
+        throw err instanceof ProviderError
+          ? err
+          : new ProviderError("Request aborted by client", "TIMEOUT", "agent-runtime", false, 499);
+      }
       if (err instanceof ProviderError) {
         throw err;
       }
-      logger.error("LangGraph execution error", { error: err });
+      logger.error("LangGraph execution error", {
+        error: err instanceof Error ? err.message : String(err),
+      });
       const latencyMs = Date.now() - start;
       const emptyUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       const fallbackState: AgentExecutionState = {
@@ -316,7 +357,12 @@ let defaultAgentRuntime: AgentRuntime | null = null;
 
 export function getAgentRuntime(): AgentRuntime {
   if (!defaultAgentRuntime) {
-    defaultAgentRuntime = new AgentRuntime();
+    defaultAgentRuntime = new AgentRuntime(
+      undefined,
+      undefined,
+      undefined,
+      new PostgresCheckpointSaver()
+    );
   }
   return defaultAgentRuntime;
 }

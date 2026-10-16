@@ -138,7 +138,7 @@ export class ToolRegistry {
     return this.tools.has(name);
   }
 
-  public listTools(): Array<{
+  public listTools(options?: { includeInternal?: boolean }): Array<{
     name: string;
     description: string;
     inputSchema: ToolDefinition["inputSchema"];
@@ -147,15 +147,18 @@ export class ToolRegistry {
       destructiveHint?: boolean;
     };
   }> {
-    return Array.from(this.tools.values()).map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: t.inputSchema,
-      annotations: {
-        readOnlyHint: Boolean(t.isReadOnly),
-        destructiveHint: Boolean(t.requiresApproval),
-      },
-    }));
+    const includeInternal = options?.includeInternal ?? false;
+    return Array.from(this.tools.values())
+      .filter((t) => includeInternal || !t.internalOnly)
+      .map((t) => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        annotations: {
+          readOnlyHint: Boolean(t.isReadOnly),
+          destructiveHint: Boolean(t.requiresApproval),
+        },
+      }));
   }
 
   private registerDefaultTools(): void {
@@ -205,20 +208,21 @@ export class ToolRegistry {
       },
     });
 
-    // 2. Synthesized User Context
+    // 2. Context Summary Diagnostics (internalOnly — excluded from LLM tool calls; returns only safe metadata)
     this.register({
       name: "get_user_context",
       description:
-        "Retrieves synthesized context including active long-term memories and relevant past session history.",
+        "Returns non-sensitive aggregate context assembly counts and token metrics for the user's owned session (never exposes system prompts or raw messages).",
       isReadOnly: true,
+      internalOnly: true,
       inputSchema: {
         type: "object",
         properties: {
           message: {
             type: "string",
-            description: "The current user message to construct context for.",
+            description: "The current user message to evaluate context metrics for.",
           },
-          sessionId: { type: "string", description: "Optional session ID." },
+          sessionId: { type: "string", description: "Optional owned session ID." },
         },
         required: ["message"],
       },
@@ -230,6 +234,11 @@ export class ToolRegistry {
         const message = String(args.message || "");
         const sessionId = args.sessionId ? String(args.sessionId) : ctx.sessionId;
 
+        if (sessionId) {
+          const { assertSessionOwnership } = await import("@/lib/auth/permissions");
+          await assertSessionOwnership(ctx.userId, sessionId);
+        }
+
         const { chatService } = await import("@/lib/modules/chat/chat.service");
         const context = await chatService.getConversationContext({
           userId: ctx.userId,
@@ -237,11 +246,22 @@ export class ToolRegistry {
           message,
         });
 
+        const diag = context.diagnostics;
         return {
-          messages: context.messages,
-          systemPrompt: context.messages[0]?.content || "",
-          messageCount: context.messages.length,
-          diagnostics: context.diagnostics,
+          sessionId: sessionId || null,
+          owned: true,
+          retrievalMethod: diag?.retrievalMethod || { crossSession: "none", memories: "none" },
+          counts: {
+            memoriesEvaluated: diag?.memoriesEvaluated.candidateCount ?? 0,
+            memoriesIncluded: diag?.memoriesEvaluated.includedCount ?? 0,
+            crossSessionCandidates: diag?.crossSessionEvaluated.candidateCount ?? 0,
+            crossSessionIncluded: diag?.crossSessionEvaluated.includedCount ?? 0,
+          },
+          tokenUsage: {
+            memories: diag?.tokenUsage.memories ?? 0,
+            historicalExcerpts: diag?.tokenUsage.historicalExcerpts ?? 0,
+            recentMessages: diag?.tokenUsage.recentMessages ?? 0,
+          },
         };
       },
     });
@@ -340,6 +360,9 @@ export class ToolRegistry {
               key,
               sourceSessionId: ctx.sessionId,
               supersede,
+              provenance: "agent_tool",
+              tainted: Boolean(ctx.tainted),
+              confirmed: !ctx.tainted,
             },
             supersede
           );

@@ -109,19 +109,31 @@ describe("API v1 Architecture, Service Layer & Security Suite", () => {
       expect(data.version).toBe("v1");
       expect(data.services).toBeUndefined();
 
-      // Detailed diagnostics require authentication
+      // Detailed diagnostics require authentication and explicit admin role
       const unauthDiagRes = await handleDiagnosticsV1(
         new Request("http://localhost/api/v1/admin/diagnostics")
       );
       expect(unauthDiagRes.status).toBe(401);
 
-      const authDiagRes = await handleDiagnosticsV1(
-        createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET", tokenA)
-      );
-      expect(authDiagRes.status).toBe(200);
-      const diagData = await authDiagRes.json();
-      expect(diagData.services.database.status).toBe("connected");
-      expect(diagData.services.database.pgvector).toBeDefined();
+      const prevAdmins = process.env.ADMIN_EMAILS;
+      process.env.ADMIN_EMAILS = "usera@v1test.local";
+      try {
+        const nonAdminRes = await handleDiagnosticsV1(
+          createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET", tokenB)
+        );
+        expect(nonAdminRes.status).toBe(403);
+
+        const authDiagRes = await handleDiagnosticsV1(
+          createAuthedRequest("http://localhost/api/v1/admin/diagnostics", "GET", tokenA)
+        );
+        expect(authDiagRes.status).toBe(200);
+        const diagData = await authDiagRes.json();
+        expect(diagData.services.database.status).toBe("connected");
+        expect(diagData.services.database.pgvector).toBeDefined();
+      } finally {
+        if (prevAdmins === undefined) delete process.env.ADMIN_EMAILS;
+        else process.env.ADMIN_EMAILS = prevAdmins;
+      }
     });
   });
 

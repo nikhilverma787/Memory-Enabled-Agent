@@ -17,6 +17,35 @@ export interface CreateActionInput {
   expiresInHours?: number;
 }
 
+export interface ApproveActionOptions {
+  providedHash?: string;
+  confirmed?: boolean;
+  expectedPayload?: {
+    to?: string;
+    subject?: string;
+    body?: string;
+    draftId?: string;
+  };
+}
+
+export function serializeSafePendingAction(action: PendingActionRecord) {
+  return {
+    id: action.id,
+    userId: action.user_id,
+    sessionId: action.session_id,
+    actionType: action.action_type,
+    payload: action.payload,
+    status: action.status,
+    executionResult: action.execution_result,
+    errorMessage: action.error_message,
+    expiresAt: action.expires_at,
+    approvedAt: action.approved_at,
+    executedAt: action.executed_at,
+    createdAt: action.created_at,
+    updatedAt: action.updated_at,
+  };
+}
+
 export class ApprovalService {
   /**
    * Records a pending sensitive action that requires human review and confirmation.
@@ -97,8 +126,13 @@ export class ApprovalService {
   async approveAndExecuteAction(
     userId: string,
     actionId: string,
-    providedHash?: string
+    confirmation?: string | ApproveActionOptions
   ): Promise<{ status: PendingActionStatus; result?: Record<string, unknown>; error?: string }> {
+    const providedHash =
+      typeof confirmation === "string" ? confirmation : confirmation?.providedHash;
+    const expectedPayload =
+      typeof confirmation === "object" ? confirmation?.expectedPayload : undefined;
+
     // 1. Atomic Transaction to lock and transition state from WAITING_FOR_APPROVAL to SENDING
     const actionToExecute = await withTransaction(async (client) => {
       // Fetch and row-lock the action
@@ -158,6 +192,18 @@ export class ApprovalService {
         );
       }
 
+      if (expectedPayload) {
+        const p = (action.payload || {}) as Record<string, unknown>;
+        for (const field of ["to", "subject", "body", "draftId"] as const) {
+          const expectedVal = expectedPayload[field];
+          if (expectedVal !== undefined && String(p[field] ?? "") !== String(expectedVal)) {
+            throw ApiError.badRequest(
+              `Approval rejected: Action '${field}' changed since preview was loaded`
+            );
+          }
+        }
+      }
+
       // Atomic state transition: WAITING_FOR_APPROVAL -> SENDING
       await client.query(
         `UPDATE public.pending_actions
@@ -190,25 +236,52 @@ export class ApprovalService {
 
       if (action.action_type === "gmail_send_email") {
         const sendPayload = action.payload;
-        if (sendPayload.draftId && sendPayload.draftId !== "draft-preview") {
-          try {
-            executionResult = await gmailService.sendDraft(userId, String(sendPayload.draftId));
-          } catch (draftErr) {
-            const isDraftMissing =
-              (draftErr instanceof GmailApiError && draftErr.statusCode === 404) ||
-              (draftErr instanceof Error && draftErr.message.includes("(404)"));
-            if (!isDraftMissing) {
-              throw draftErr;
-            }
-            executionResult = await gmailService.sendEmail(userId, {
-              to: sendPayload.to,
-              subject: sendPayload.subject,
-              body: sendPayload.body,
-              cc: sendPayload.cc,
-              bcc: sendPayload.bcc,
-              threadId: sendPayload.threadId,
-            });
+
+        if (sendPayload.accountEmail) {
+          const { gmailOAuth } = await import("@/lib/integrations/gmail/gmail-oauth");
+          const status = await gmailOAuth.getConnectionStatus(userId).catch(() => null);
+          if (status?.connected && status.email && status.email !== sendPayload.accountEmail) {
+            throw new Error(
+              `Connected Gmail account (${status.email}) does not match approved sender account (${sendPayload.accountEmail}).`
+            );
           }
+        }
+
+        if (sendPayload.draftId && sendPayload.draftId !== "draft-preview") {
+          // Verify live Gmail draft still exists and matches approved content before dispatching
+          let liveDraft;
+          try {
+            liveDraft = await gmailService.getDraft(userId, String(sendPayload.draftId));
+          } catch (fetchErr) {
+            const isNotFound =
+              (fetchErr instanceof GmailApiError && fetchErr.statusCode === 404) ||
+              (fetchErr instanceof Error && fetchErr.message.includes("(404)"));
+            if (isNotFound) {
+              throw new Error(
+                "Approved Gmail draft no longer exists (it may have been deleted externally). Create a new draft and obtain renewed approval."
+              );
+            }
+            throw fetchErr;
+          }
+
+          const liveTo = (liveDraft.message?.recipient || "").trim();
+          const liveSubject = (liveDraft.message?.subject || "").trim();
+          const liveBody = (liveDraft.message?.bodyText || "").trim();
+          const expectedTo = (sendPayload.to || "").trim();
+          const expectedSubject = (sendPayload.subject || "").trim();
+          const expectedBody = (sendPayload.body || "").trim();
+
+          if (
+            liveTo !== expectedTo ||
+            liveSubject !== expectedSubject ||
+            (expectedBody && liveBody && liveBody !== expectedBody)
+          ) {
+            throw new Error(
+              "Live Gmail draft content changed after the approval request was created. Renewed human approval is required."
+            );
+          }
+
+          executionResult = await gmailService.sendDraft(userId, liveDraft.id);
         } else {
           executionResult = await gmailService.sendEmail(userId, {
             to: sendPayload.to,
@@ -230,6 +303,7 @@ export class ApprovalService {
       } else if (action.action_type === "gmail_delete_draft") {
         const draftId = String(action.payload.draftId || "");
         const success = await gmailService.deleteDraft(userId, draftId);
+        await this.supersedeDraftPendingActions(userId, draftId).catch(() => 0);
         executionResult = { success, draftId, status: "deleted" };
       } else if (action.action_type === "manage_memory_mutation") {
         const { memoryService } = await import("@/lib/modules/memories/memory.service");
@@ -243,6 +317,9 @@ export class ApprovalService {
               key: action.payload.key ? String(action.payload.key) : null,
               sourceSessionId: action.session_id || undefined,
               supersede: Boolean(action.payload.supersede),
+              provenance: "agent_tool",
+              tainted: false,
+              confirmed: true,
             },
             Boolean(action.payload.supersede)
           );

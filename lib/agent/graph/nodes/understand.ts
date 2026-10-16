@@ -4,7 +4,7 @@ import { ChatMessage } from "@/lib/llm/types";
 
 export function buildAgentSystemInstruction(registry?: ToolRegistry): string {
   const toolRegistry = registry || getToolRegistry();
-  const availableTools = toolRegistry.listTools();
+  const availableTools = toolRegistry.listTools({ includeInternal: false });
   const toolDescriptions = availableTools.map((t) => `- ${t.name}: ${t.description}`).join("\n");
 
   return `

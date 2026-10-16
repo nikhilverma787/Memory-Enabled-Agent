@@ -134,9 +134,17 @@ export class LLMRouter {
             : undefined;
 
         const start = Date.now();
+        let emittedAnyToken = false;
+        const wrappedOnToken = input.onToken
+          ? (delta: string) => {
+              if (delta.length > 0) emittedAnyToken = true;
+              input.onToken!(delta);
+            }
+          : undefined;
         try {
           const result = await provider.generate({
             ...input,
+            onToken: wrappedOnToken,
             signal: attemptController.signal,
           });
           const latencyMs = Date.now() - start;
@@ -158,6 +166,11 @@ export class LLMRouter {
             throw error instanceof ProviderError
               ? error
               : new ProviderError("Request aborted by client", "TIMEOUT", providerId, false, 499);
+          }
+
+          // Never retry after partial token deltas were already emitted to caller
+          if (emittedAnyToken) {
+            throw error;
           }
 
           const retryable = isRetryableError(error);

@@ -51,7 +51,7 @@ vi.mock("@/lib/agent/runtime", () => ({
 
 import { executeChatTurn } from "@/lib/chat/orchestrator";
 
-describe("H-10 & M-3: Chat Turn Atomicity & Provider Failure Handling", () => {
+describe("Chat Turn Atomicity & Provider Failure Handling", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetSessionForUser.mockResolvedValue({ id: "sess-1", title: "Existing chat" });

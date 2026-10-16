@@ -71,14 +71,15 @@ describe("Agentic AI Runtime, Tool Execution & Memory Pipeline", () => {
 
   it("should have core tools registered in the ToolRegistry", () => {
     const registry = getToolRegistry();
-    const tools = registry.listTools();
-    const toolNames = tools.map((t) => t.name);
+    const publicToolNames = registry.listTools({ includeInternal: false }).map((t) => t.name);
+    const allToolNames = registry.listTools({ includeInternal: true }).map((t) => t.name);
 
-    expect(toolNames).toContain("search_conversation_history");
-    expect(toolNames).toContain("get_user_context");
-    expect(toolNames).toContain("manage_memory");
-    expect(toolNames).toContain("list_sessions");
-    expect(toolNames).toContain("calculate");
+    expect(publicToolNames).toContain("search_conversation_history");
+    expect(publicToolNames).not.toContain("get_user_context");
+    expect(allToolNames).toContain("get_user_context");
+    expect(publicToolNames).toContain("manage_memory");
+    expect(publicToolNames).toContain("list_sessions");
+    expect(publicToolNames).toContain("calculate");
   });
 
   it("should execute a mathematical tool via ToolExecutor and record audit entry", async () => {

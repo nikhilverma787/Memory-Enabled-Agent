@@ -34,6 +34,7 @@ export interface ToolDefinition<TArgs = Record<string, unknown>, TResult = unkno
   approvalActionType?: string;
   isReadOnly?: boolean;
   readsUntrustedContent?: boolean;
+  internalOnly?: boolean;
   handler: (context: ToolExecutionContext, args: TArgs) => Promise<TResult>;
 }
 

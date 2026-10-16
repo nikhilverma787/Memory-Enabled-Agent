@@ -1,7 +1,7 @@
 import { AgentStateType, AgentStateUpdate } from "../state";
 import { ToolRegistry, getToolRegistry } from "@/lib/agent/tools/registry";
 import { LLMRouter, getLLMRouter } from "@/lib/llm/router";
-import { parseAgentDecision } from "@/lib/agent/decision";
+import { parseAgentDecision, createAnswerStreamFilter } from "@/lib/agent/decision";
 import { logger } from "@/lib/observability/logger";
 import {
   compactMessagesForModelBudget,
@@ -15,7 +15,10 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
 
   return async function agentDecision(
     state: AgentStateType,
-    config?: { configurable?: { signal?: AbortSignal; deadlineMs?: number } }
+    config?: {
+      configurable?: { signal?: AbortSignal; deadlineMs?: number };
+      writer?: (chunk: unknown) => void;
+    }
   ): Promise<AgentStateUpdate> {
     const now = Date.now();
     const startTime = state.startTime || now;
@@ -53,8 +56,8 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
       };
     }
 
-    // Map tools for LLM provider
-    const availableTools = toolRegistry.listTools();
+    // Map LLM-facing tools for provider (internal-only diagnostic tools are excluded)
+    const availableTools = toolRegistry.listTools({ includeInternal: false });
     const providerTools = availableTools.map((t) => ({
       type: "function" as const,
       function: {
@@ -82,6 +85,12 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
       messageCount: boundedMessages.length,
     });
 
+    const streamFilter = config?.writer
+      ? createAnswerStreamFilter((delta) => {
+          config.writer?.({ type: "delta", content: delta });
+        })
+      : null;
+
     const response = await llmRouter.generate({
       messages: boundedMessages,
       maxOutputTokens: 800,
@@ -89,6 +98,7 @@ export function createDecisionNode(registry?: ToolRegistry, router?: LLMRouter) 
       tools: providerTools,
       signal,
       deadlineMs,
+      onToken: streamFilter ? (delta) => streamFilter.push(delta) : undefined,
     });
 
     const decision = parseAgentDecision(response);

@@ -48,7 +48,25 @@ export class MockLLMProvider implements LLMProvider {
     const start = Date.now();
 
     if (this.options.simulateLatencyMs) {
-      await new Promise((r) => setTimeout(r, this.options.simulateLatencyMs));
+      await new Promise<void>((resolve, reject) => {
+        if (input.signal?.aborted) {
+          reject(new ProviderError("Request aborted by client", "TIMEOUT", this.id, false, 499));
+          return;
+        }
+        const timer = setTimeout(() => {
+          input.signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, this.options.simulateLatencyMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new ProviderError("Request aborted by client", "TIMEOUT", this.id, false, 499));
+        };
+        input.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+
+    if (input.signal?.aborted) {
+      throw new ProviderError("Request aborted by client", "TIMEOUT", this.id, false, 499);
     }
 
     if (this.options.failWithCode) {
@@ -83,6 +101,21 @@ export class MockLLMProvider implements LLMProvider {
         content = `Final Answer: Based on the observation: ${userPrompt.replace(/^Observation:\s*/, "")}`;
       } else {
         content = `Mock response to: "${userPrompt}"`;
+      }
+    }
+
+    if (
+      input.onToken &&
+      content &&
+      (!this.options.toolCalls || this.options.toolCalls.length === 0)
+    ) {
+      const tokens = content.match(/\S+\s*/g) || [content];
+      for (const tok of tokens) {
+        if (input.signal?.aborted) {
+          throw new ProviderError("Request aborted by client", "TIMEOUT", this.id, false, 499);
+        }
+        input.onToken(tok);
+        await Promise.resolve();
       }
     }
 

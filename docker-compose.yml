@@ -2,13 +2,20 @@ x-app-env: &app-env
   NODE_ENV: ${NODE_ENV:-development}
   DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-conversation_ai}
   AUTH_SECRET: ${AUTH_SECRET:?Run 'npm run docker:init' or set AUTH_SECRET in .env (>=32 chars)}
+  DEV_AUTH_SECRET: ${DEV_AUTH_SECRET:-}
   ENCRYPTION_SECRET: ${ENCRYPTION_SECRET:-}
   ALLOW_MOCK_LLM: ${ALLOW_MOCK_LLM:-false}
   ALLOW_DEV_AUTH: ${ALLOW_DEV_AUTH:-false}
+  NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+  SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
   LLM_PROVIDER: ${LLM_PROVIDER:-mock}
   LLM_API_KEY: ${LLM_API_KEY:-}
   LLM_BASE_URL: ${LLM_BASE_URL:-}
   LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+  LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-30000}
+  LLM_ENABLE_FALLBACK: ${LLM_ENABLE_FALLBACK:-true}
+  AGENT_TIMEOUT_MS: ${AGENT_TIMEOUT_MS:-60000}
   EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-mock}
   EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
   EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
@@ -19,6 +26,8 @@ x-app-env: &app-env
   GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
   GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:3000/api/v1/integrations/gmail/callback}
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3001}
+  TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+  ADMIN_EMAILS: ${ADMIN_EMAILS:-}
   NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:3000}
   NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3001}
 
@@ -63,6 +72,12 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
     restart: unless-stopped
 
   frontend:
@@ -76,7 +91,13 @@ services:
       - "127.0.0.1:3001:3001"
     depends_on:
       backend:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
     restart: unless-stopped
 
   worker:
@@ -88,6 +109,11 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "const{Pool}=require('pg');const p=new Pool({connectionString:process.env.DATABASE_URL});p.query('SELECT 1').then(()=>p.end()).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
   test:

@@ -29,7 +29,6 @@ export interface RetryTarget {
 interface ActionApprovalCardProps {
   actionId: string;
   actionType?: string;
-  contentHash?: string;
   preview?: { to?: string; subject?: string; body?: string };
   initialStatus?: string;
 }
@@ -128,13 +127,11 @@ function renderStatusBadge(status: string) {
 const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
   actionId,
   actionType: initialActionType,
-  contentHash: initialContentHash,
   preview: initialPreview,
   initialStatus = "waiting_for_approval",
 }) => {
   const [status, setStatus] = useState<string>(initialStatus);
   const [actionType, setActionType] = useState<string>(initialActionType || "gmail_send_email");
-  const [resolvedHash, setResolvedHash] = useState<string | undefined>(initialContentHash);
   const [resolvedPreview, setResolvedPreview] = useState(initialPreview);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -146,7 +143,6 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
       .then((data) => {
         const raw = data?.action as
           | (typeof data.action & {
-              content_hash?: string;
               action_type?: string;
               execution_result?: { messageId?: string } | null;
               error_message?: string | null;
@@ -154,8 +150,6 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
           | undefined;
         if (raw) {
           setStatus(raw.status);
-          const hash = raw.contentHash || raw.content_hash;
-          if (hash) setResolvedHash(hash);
           const type = raw.actionType || raw.action_type;
           if (type) setActionType(type);
           const execRes = (raw.executionResult ?? raw.execution_result) as {
@@ -190,17 +184,7 @@ const ActionApprovalCard: FC<ActionApprovalCardProps> = ({
     try {
       setIsSubmitting(true);
       setErrorMessage(null);
-      let hashToSend = resolvedHash;
-      if (!hashToSend) {
-        const fresh = await apiClient.getAction(actionId);
-        const raw = fresh?.action as (typeof fresh.action & { content_hash?: string }) | undefined;
-        hashToSend = raw?.contentHash || raw?.content_hash;
-        if (hashToSend) setResolvedHash(hashToSend);
-      }
-      if (!hashToSend) {
-        throw new Error("Could not load action confirmation hash. Please refresh and try again.");
-      }
-      const data = await apiClient.approveAction(actionId, hashToSend);
+      const data = await apiClient.approveAction(actionId, resolvedPreview);
       setStatus(data.status || "sent");
       setSentResult((data?.result as { messageId?: string }) || null);
     } catch (err: unknown) {
@@ -591,7 +575,6 @@ export const MessageItem: FC<MessageItemProps> = ({ message, retryTarget, onRetr
           const cards: Array<{
             actionId: string;
             actionType?: string;
-            contentHash?: string;
             preview?: { to?: string; subject?: string; body?: string };
             status?: string;
           }> = [];
@@ -611,7 +594,6 @@ export const MessageItem: FC<MessageItemProps> = ({ message, retryTarget, onRetr
                 const candidate = r as {
                   actionId: string;
                   actionType?: string;
-                  contentHash?: string;
                   preview?: { to?: string; subject?: string; body?: string };
                   status?: string;
                 };
@@ -628,7 +610,6 @@ export const MessageItem: FC<MessageItemProps> = ({ message, retryTarget, onRetr
               key={pa.actionId}
               actionId={pa.actionId}
               actionType={pa.actionType}
-              contentHash={pa.contentHash}
               preview={pa.preview}
               initialStatus={pa.status}
             />

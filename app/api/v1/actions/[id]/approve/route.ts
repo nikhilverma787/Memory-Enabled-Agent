@@ -9,20 +9,46 @@ export const POST = withApiHandler(async (req: Request, context: unknown) => {
   const { params } = context as { params: Promise<{ id: string }> };
   const { id } = await params;
 
+  let confirmed = false;
   let contentHash: string | undefined;
+  let expectedPayload:
+    { to?: string; subject?: string; body?: string; draftId?: string } | undefined;
   try {
-    const body = (await req.json()) as { contentHash?: string };
+    const body = (await req.json()) as {
+      confirmed?: boolean;
+      contentHash?: string;
+      expectedPayload?: { to?: string; subject?: string; body?: string; draftId?: string };
+    };
+    confirmed = body?.confirmed === true;
     contentHash = typeof body?.contentHash === "string" ? body.contentHash.trim() : undefined;
+    if (body?.expectedPayload && typeof body.expectedPayload === "object") {
+      expectedPayload = {
+        to: typeof body.expectedPayload.to === "string" ? body.expectedPayload.to : undefined,
+        subject:
+          typeof body.expectedPayload.subject === "string"
+            ? body.expectedPayload.subject
+            : undefined,
+        body: typeof body.expectedPayload.body === "string" ? body.expectedPayload.body : undefined,
+        draftId:
+          typeof body.expectedPayload.draftId === "string"
+            ? body.expectedPayload.draftId
+            : undefined,
+      };
+    }
   } catch {
     throw ApiError.badRequest(
-      "Invalid JSON body; contentHash is required for approval confirmation"
+      "Invalid JSON body; explicit confirmation (confirmed: true) is required"
     );
   }
 
-  if (!contentHash) {
-    throw ApiError.badRequest("contentHash is required for approval confirmation");
+  if (!confirmed && !contentHash) {
+    throw ApiError.badRequest("Explicit user confirmation (confirmed: true) is required");
   }
 
-  const result = await approvalService.approveAndExecuteAction(user.id, id, contentHash);
+  const result = await approvalService.approveAndExecuteAction(user.id, id, {
+    confirmed,
+    providedHash: contentHash,
+    expectedPayload,
+  });
   return apiSuccess(result, 200);
 });

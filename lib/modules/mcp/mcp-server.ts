@@ -86,7 +86,7 @@ export class McpServer {
     );
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const tools = this.registry.listTools().map((tool) => ({
+      const tools = this.registry.listTools({ includeInternal: false }).map((tool) => ({
         name: tool.name,
         description: tool.description,
         inputSchema: {

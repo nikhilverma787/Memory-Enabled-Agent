@@ -32,7 +32,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     resetEnvCacheForTest();
   });
 
-  it("C-2: gmail_send_email is removed from ToolRegistry and destructive Gmail tools require approval", () => {
+  it("gmail_send_email is removed from ToolRegistry and destructive Gmail tools require approval", () => {
     const registry = new ToolRegistry();
     registry.registerGmailTools();
 
@@ -46,7 +46,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     expect(trashMeta?.annotations?.destructiveHint).toBe(true);
   });
 
-  it("H-9: MCP server handles notifications (null -> 202), ping, unknown tools, and returns isError=true for tool failures", async () => {
+  it("MCP server handles notifications (null -> 202), ping, unknown tools, and returns isError=true for tool failures", async () => {
     const mcp = new McpServer();
 
     // 1. Notification returns null (never -32601)
@@ -87,7 +87,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     expect((errCall?.result as { isError: boolean }).isError).toBe(true);
   });
 
-  it("H-1: encryption and session tokens fail fast when secrets are absent (no hard-coded fallbacks)", () => {
+  it("encryption and session tokens fail fast when secrets are absent (no hard-coded fallbacks)", () => {
     delete process.env.ENCRYPTION_SECRET;
     delete process.env.AUTH_SECRET;
     delete process.env.DEV_AUTH_SECRET;
@@ -111,7 +111,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     expect(verifySessionToken(`${parts[0]}.${parts[1]}.tampered`)).toBeNull();
   });
 
-  it("C-4 & H-1: getEnv() rejects invalid LLM_PROVIDER=gemini and requires secrets when enabled", () => {
+  it("getEnv() rejects invalid LLM_PROVIDER=gemini and requires secrets when enabled", () => {
     process.env.LLM_PROVIDER = "gemini";
     expect(() => getEnv()).toThrow(/Invalid environment configuration/);
 
@@ -122,7 +122,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     expect(() => getEnv()).toThrow(/ENCRYPTION_SECRET/);
   });
 
-  it("C-3 & H-8: OAuth state includes nonce and rejects tampered/expired state", async () => {
+  it("OAuth state includes nonce and rejects tampered/expired state", async () => {
     process.env.ENCRYPTION_SECRET = "valid-test-encryption-secret-over-32-chars";
     const state = generateOAuthState("user-123", 60000, "nonce-abc");
     const verified = verifyOAuthState(state);
@@ -139,7 +139,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     expect(oauth).toBeDefined();
   });
 
-  it("M-5: Gmail tool neutralizes delimiter escape attempts in email bodies and headers", async () => {
+  it("Gmail tool neutralizes delimiter escape attempts in email bodies and headers", async () => {
     const searchTool = GMAIL_TOOLS.find((t) => t.name === "gmail_search_emails");
     expect(searchTool).toBeDefined();
     expect(searchTool?.validationSchema).toBeDefined();
@@ -248,7 +248,7 @@ describe("Security, OAuth, Env Validation & MCP Compliance Fixes", () => {
     }
   });
 
-  it("H-4 & M-10: approval tool results omit contentHash and manage_memory checks taint before mutations", async () => {
+  it("approval tool results omit contentHash and manage_memory checks taint before mutations", async () => {
     const registry = new ToolRegistry();
     registry.registerGmailTools();
     const manageTool = registry.get("manage_memory");

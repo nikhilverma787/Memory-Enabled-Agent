@@ -22,12 +22,12 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetAction.mockResolvedValue({
-      action: { status: "waiting_for_approval", contentHash: "hash-abc-999" },
+      action: { status: "waiting_for_approval" },
     });
     mockApproveAction.mockResolvedValue({ status: "sent", result: { messageId: "msg-sent-1" } });
   });
 
-  it("renders assistant markdown content and replays parent user turn on Retry (M-3)", () => {
+  it("renders assistant markdown content and replays parent user turn on Retry", () => {
     const onRetry = vi.fn();
     const failedMsg: Message = {
       id: "m-1",
@@ -61,7 +61,7 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
     });
   });
 
-  it("renders ActionApprovalCard fetching contentHash from GET /actions/:id and renders parallel tool approvals (M-13)", async () => {
+  it("renders ActionApprovalCard fetching status from GET /actions/:id and renders parallel tool approvals", async () => {
     const msgWithApproval: Message = {
       id: "m-2",
       session_id: "s-1",
@@ -119,7 +119,11 @@ describe("MessageItem & ActionApprovalCard Component Tests", () => {
     fireEvent.click(approveBtn);
 
     await waitFor(() => {
-      expect(mockApproveAction).toHaveBeenCalledWith("act-123", "hash-abc-999");
+      expect(mockApproveAction).toHaveBeenCalledWith("act-123", {
+        to: "alex@example.com",
+        subject: "Status Sync",
+        body: "Everything is on track.",
+      });
     });
   });
 

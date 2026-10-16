@@ -1,5 +1,6 @@
 import { AgentStateType, AgentStateUpdate } from "../state";
 import { LLMRouter, getLLMRouter } from "@/lib/llm/router";
+import { createAnswerStreamFilter } from "@/lib/agent/decision";
 import { logger } from "@/lib/observability/logger";
 
 export function createCompleteTaskNode(router?: LLMRouter) {
@@ -7,7 +8,10 @@ export function createCompleteTaskNode(router?: LLMRouter) {
 
   return async function completeTask(
     state: AgentStateType,
-    config?: { configurable?: { signal?: AbortSignal; deadlineMs?: number } }
+    config?: {
+      configurable?: { signal?: AbortSignal; deadlineMs?: number };
+      writer?: (chunk: unknown) => void;
+    }
   ): Promise<AgentStateUpdate> {
     const hasResolvedAnswer =
       state.currentDecision?.type === "response" ||
@@ -38,6 +42,12 @@ export function createCompleteTaskNode(router?: LLMRouter) {
       );
 
       try {
+        const streamFilter = config?.writer
+          ? createAnswerStreamFilter((delta) => {
+              config.writer?.({ type: "delta", content: delta });
+            })
+          : null;
+
         const finalGen = await llmRouter.generate({
           messages: synthesisMessages,
           maxOutputTokens: 1000,
@@ -45,6 +55,7 @@ export function createCompleteTaskNode(router?: LLMRouter) {
           deadlineMs:
             config?.configurable?.deadlineMs ??
             (state.startTime ? state.startTime + state.timeoutMs : undefined),
+          onToken: streamFilter ? (delta) => streamFilter.push(delta) : undefined,
         });
 
         const finalContent = finalGen.content.replace(/^Final Answer:\s*/i, "").trim();

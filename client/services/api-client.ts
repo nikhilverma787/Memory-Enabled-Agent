@@ -195,6 +195,19 @@ export class ApiClient {
     });
   }
 
+  async confirmPasswordReset(token: string, newPassword: string): Promise<{ message: string }> {
+    return this.request<{ message: string }>("/auth/reset-password/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token, newPassword }),
+    });
+  }
+
+  async deleteAccount(): Promise<{ success: boolean; deleted: boolean }> {
+    return this.request<{ success: boolean; deleted: boolean }>("/auth/me", {
+      method: "DELETE",
+    });
+  }
+
   // ==========================================
   // Sessions & Chat API
   // ==========================================
@@ -430,11 +443,14 @@ export class ApiClient {
 
   async approveAction(
     actionId: string,
-    contentHash?: string
+    expectedPayload?: { to?: string; subject?: string; body?: string; draftId?: string }
   ): Promise<{ status: string; result?: unknown }> {
     return this.request<{ status: string; result?: unknown }>(`/actions/${actionId}/approve`, {
       method: "POST",
-      body: JSON.stringify({ contentHash }),
+      body: JSON.stringify({
+        confirmed: true,
+        ...(expectedPayload ? { expectedPayload } : {}),
+      }),
     });
   }
 

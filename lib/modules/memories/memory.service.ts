@@ -34,10 +34,25 @@ export class MemoryService {
 
   async createMemory(
     userId: string,
-    data: CreateMemoryInput,
+    data: CreateMemoryInput & {
+      provenance?: "user_ui" | "extraction" | "agent_tool";
+      sourceEvidence?: string | null;
+      tainted?: boolean;
+      confirmed?: boolean;
+    },
     supersedeQueryParam = false
   ): Promise<{ memory: Memory; superseded?: boolean }> {
-    const { content, category, sourceSessionId, key, supersede } = data;
+    const {
+      content,
+      category,
+      sourceSessionId,
+      key,
+      supersede,
+      provenance,
+      sourceEvidence,
+      tainted,
+      confirmed,
+    } = data;
     const shouldSupersede = supersede || supersedeQueryParam;
 
     if (shouldSupersede && key) {
@@ -52,7 +67,10 @@ export class MemoryService {
           existing[0].id,
           content,
           category,
-          key
+          key,
+          undefined,
+          undefined,
+          { provenance, sourceEvidence, tainted, confirmed }
         );
         if (superseded) {
           return { memory: superseded, superseded: true };
@@ -65,6 +83,10 @@ export class MemoryService {
         category,
         sourceSessionId,
         key,
+        provenance,
+        sourceEvidence,
+        tainted,
+        confirmed,
       });
       return { memory };
     } catch (dbErr: unknown) {

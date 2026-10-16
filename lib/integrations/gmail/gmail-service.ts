@@ -53,21 +53,14 @@ function createRawEmail(params: {
   return Buffer.from(raw, "utf8").toString("base64url");
 }
 
-export class GmailService {
-  private async fetchGmail<T>(
-    userId: string,
-    endpoint: string,
-    options: RequestInit = {}
-  ): Promise<T> {
-    const token = await gmailOAuth.getValidAccessToken(userId);
+export interface GmailTransport {
+  request<T>(accessToken: string, endpoint: string, options: RequestInit): Promise<T>;
+}
 
-    // If mock token (in tests or local mock mode)
-    if (token.startsWith("mock-")) {
-      return this.handleMockRequest<T>(endpoint, options);
-    }
-
+const defaultGmailTransport: GmailTransport = {
+  async request<T>(accessToken: string, endpoint: string, options: RequestInit): Promise<T> {
     const headers = new Headers(options.headers || {});
-    headers.set("Authorization", `Bearer ${token}`);
+    headers.set("Authorization", `Bearer ${accessToken}`);
     headers.set("Accept", "application/json");
     if (!headers.has("Content-Type") && options.body) {
       headers.set("Content-Type", "application/json");
@@ -89,6 +82,41 @@ export class GmailService {
     }
 
     return (await res.json()) as T;
+  },
+};
+
+export class GmailService {
+  private transport: GmailTransport;
+
+  constructor(transport?: GmailTransport) {
+    this.transport = transport || defaultGmailTransport;
+  }
+
+  public setTransport(transport: GmailTransport): void {
+    this.transport = transport;
+  }
+
+  public resetTransport(): void {
+    this.transport = defaultGmailTransport;
+  }
+
+  private async fetchGmail<T>(
+    userId: string,
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<T> {
+    const token = await gmailOAuth.getValidAccessToken(userId);
+    if (!token || token.startsWith("mock-")) {
+      if (this.transport === defaultGmailTransport) {
+        throw new GmailApiError(
+          401,
+          endpoint,
+          "Invalid or mock Gmail credential cannot be used with live Gmail transport."
+        );
+      }
+    }
+
+    return this.transport.request<T>(token, endpoint, options);
   }
 
   /**
@@ -532,101 +560,6 @@ export class GmailService {
       method: "POST",
     });
     return true;
-  }
-
-  /**
-   * Handles mock requests in test environments or when mock tokens are used
-   */
-  private handleMockRequest<T>(endpoint: string, options: RequestInit): T {
-    if (
-      endpoint.includes("/messages/send") ||
-      endpoint.includes("/drafts/send") ||
-      (options.method === "POST" && endpoint.includes("/send"))
-    ) {
-      return {
-        id: `mock-msg-${Date.now()}`,
-        threadId: `mock-thread-${Date.now()}`,
-        labelIds: ["SENT"],
-      } as T;
-    }
-
-    if (endpoint.includes("/drafts") && (options.method === "POST" || options.method === "PUT")) {
-      const mockId = endpoint.includes("/drafts/")
-        ? endpoint.split("/drafts/")[1]
-        : `mock-draft-${Date.now()}`;
-      return {
-        id: mockId,
-        message: { id: `mock-draft-msg-${Date.now()}`, threadId: `mock-thread-${Date.now()}` },
-      } as T;
-    }
-
-    if (endpoint.includes("/drafts/") && (!options.method || options.method === "GET")) {
-      const mockId = endpoint.split("/drafts/")[1];
-      return {
-        id: mockId,
-        message: { id: `mock-draft-msg-${Date.now()}`, threadId: `mock-thread-${Date.now()}` },
-      } as T;
-    }
-
-    if (
-      (endpoint === "/drafts" || endpoint.startsWith("/drafts?")) &&
-      (!options.method || options.method === "GET")
-    ) {
-      return {
-        drafts: [
-          {
-            id: "mock-draft-001",
-            message: { id: "mock-msg-001", threadId: "mock-thread-001" },
-          },
-        ],
-        resultSizeEstimate: 1,
-      } as T;
-    }
-
-    if (endpoint.includes("/messages/") && !endpoint.includes("/messages?")) {
-      return {
-        id: "mock-msg-001",
-        threadId: "mock-thread-001",
-        labelIds: ["INBOX"],
-        snippet: "Project update meeting scheduled for Friday at 10 AM.",
-        internalDate: String(Date.now()),
-        payload: {
-          headers: [
-            { name: "From", value: "alex@example.com" },
-            { name: "To", value: "user@example.com" },
-            { name: "Subject", value: "Project Status Sync" },
-            { name: "Date", value: new Date().toUTCString() },
-          ],
-          body: {
-            data: Buffer.from(
-              "Hi team, checking in on the project status and deliverables."
-            ).toString("base64url"),
-          },
-        },
-      } as T;
-    }
-
-    if (endpoint.includes("/messages")) {
-      return {
-        messages: [
-          { id: "mock-msg-001", threadId: "mock-thread-001" },
-          { id: "mock-msg-002", threadId: "mock-thread-002" },
-        ],
-        resultSizeEstimate: 2,
-      } as T;
-    }
-
-    if (endpoint.includes("/labels")) {
-      return {
-        labels: [
-          { id: "INBOX", name: "INBOX", type: "system" },
-          { id: "SENT", name: "SENT", type: "system" },
-          { id: "UNREAD", name: "UNREAD", type: "system" },
-        ],
-      } as T;
-    }
-
-    return {} as T;
   }
 }
 

@@ -100,13 +100,21 @@ export class ToolExecutor {
       }
     }
 
+    // Resolve persistent cross-request taint window (covers stateless MCP calls)
+    let effectiveTainted = Boolean(context.tainted);
+    if (!effectiveTainted && context.userId) {
+      const { hasActiveUserTaintWindow } = await import("@/lib/db/queries/memories");
+      effectiveTainted = await hasActiveUserTaintWindow(context.userId).catch(() => false);
+    }
+    const effectiveContext: ToolExecutionContext = { ...context, tainted: effectiveTainted };
+
     // 4. Human-in-the-Loop Approval Boundary (enforced at executor across ALL entry points: graph & MCP)
     const approvalNeeded =
       typeof tool.isApprovalRequired === "function"
-        ? tool.isApprovalRequired(context, validatedArgs)
+        ? tool.isApprovalRequired(effectiveContext, validatedArgs)
         : Boolean(tool.requiresApproval);
 
-    if (approvalNeeded && !context.approvedActionId) {
+    if (approvalNeeded && !effectiveContext.approvedActionId) {
       let resolvedArgs: Record<string, unknown> = { ...validatedArgs };
       let preview: { to?: string; subject?: string; body?: string } = {
         to: typeof validatedArgs.to === "string" ? validatedArgs.to : "",
@@ -118,7 +126,7 @@ export class ToolExecutor {
       };
 
       if (typeof tool.prepareApproval === "function") {
-        const prepared = await tool.prepareApproval(context, validatedArgs);
+        const prepared = await tool.prepareApproval(effectiveContext, validatedArgs);
         if (prepared.rejectError) {
           const durationMs = Date.now() - start;
           const result: ToolExecutionResult = {
@@ -128,7 +136,7 @@ export class ToolExecutor {
             error: prepared.rejectError,
             durationMs,
           };
-          await this.recordAudit(context, result);
+          await this.recordAudit(effectiveContext, result);
           return result;
         }
         if (prepared.args) {
@@ -147,8 +155,8 @@ export class ToolExecutor {
       };
       const actionType = tool.approvalActionType || tool.name;
       const action = await approvalService.createPendingAction({
-        userId: context.userId,
-        sessionId: context.sessionId,
+        userId: effectiveContext.userId,
+        sessionId: effectiveContext.sessionId,
         actionType,
         payload: {
           ...normalizedPreview,
@@ -156,7 +164,7 @@ export class ToolExecutor {
         },
       });
       const durationMs = Date.now() - start;
-      // Do NOT return contentHash inside agent/MCP tool outputs (human UI fetches it from GET /actions/:id)
+      // Do NOT return contentHash inside agent/MCP tool outputs
       const result: ToolExecutionResult = {
         toolName,
         status: "rejected",
@@ -170,7 +178,7 @@ export class ToolExecutor {
         error: `APPROVAL_REQUIRED:${action.id}`,
         durationMs,
       };
-      await this.recordAudit(context, result);
+      await this.recordAudit(effectiveContext, result);
       return result;
     }
 
@@ -181,7 +189,7 @@ export class ToolExecutor {
     try {
       const toolPromise = tool.handler(
         {
-          ...context,
+          ...effectiveContext,
           signal: controller.signal,
         },
         validatedArgs
@@ -196,6 +204,12 @@ export class ToolExecutor {
       const data = await Promise.race([toolPromise, timeoutPromise]);
       clearTimeout(timeoutHandle);
 
+      // Persist untrusted-content ingestion taint monotonically for both LangGraph & stateless MCP
+      if (tool.readsUntrustedContent && effectiveContext.userId) {
+        const { markUserTaintWindow } = await import("@/lib/db/queries/memories");
+        await markUserTaintWindow(effectiveContext.userId, tool.name).catch(() => {});
+      }
+
       const durationMs = Date.now() - start;
       const result: ToolExecutionResult = {
         toolName,
@@ -205,7 +219,7 @@ export class ToolExecutor {
         durationMs,
       };
 
-      await this.recordAudit(context, result);
+      await this.recordAudit(effectiveContext, result);
       return result;
     } catch (err: unknown) {
       clearTimeout(timeoutHandle);

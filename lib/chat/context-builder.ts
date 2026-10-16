@@ -1,7 +1,10 @@
 import { ChatMessage } from "@/lib/llm/types";
 import { DEFAULT_SYSTEM_PROMPT } from "./prompts";
 import { getSessionForUser } from "@/lib/db/queries/sessions";
-import { retrieveRelevantMemoriesForContext } from "@/lib/db/queries/memories";
+import {
+  retrieveRelevantMemoriesForContext,
+  hasActiveUserTaintWindow,
+} from "@/lib/db/queries/memories";
 import { searchUserHistory } from "@/lib/retrieval/history-search";
 import { getRecentMessagesForContext } from "@/lib/db/queries/messages";
 import {
@@ -52,10 +55,12 @@ export interface ContextDiagnostics {
     recentMessages: number;
     totalContextBuild: number;
   };
+  taintedByUntrustedData?: boolean;
 }
 
 export type ContextMessages = ChatMessage[] & {
   diagnostics?: ContextDiagnostics;
+  tainted?: boolean;
 };
 
 export interface BuildContextInput {
@@ -79,6 +84,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
   const startMem = Date.now();
 
   let memoryMethod: "hybrid_vector_fts" | "keyword_fts" | "none" = "none";
+  let taintedByMemory = false;
 
   try {
     const memories = await retrieveRelevantMemoriesForContext(userId, currentMessage, {
@@ -94,10 +100,15 @@ export async function buildConversationContext(input: BuildContextInput): Promis
     for (const m of memories) {
       if (m.category === "global") globalCount++;
       else contextualCount++;
+      if (m.tainted || m.confirmed === false || m.provenance === "agent_tool") {
+        taintedByMemory = true;
+      }
     }
     memoryStrings = memories.map((m) => {
       const prefix = m.category === "global" ? "[Global Preference]" : "[Memory Context]";
-      return `${prefix} ${m.content}`;
+      const trustTag =
+        m.tainted || m.confirmed === false ? " [Unconfirmed/Untrusted Provenance]" : "";
+      return `${prefix}${trustTag} ${m.content}`;
     });
   } catch (err) {
     logger.warn("Failed to retrieve long-term memories for context", { error: String(err) });
@@ -156,7 +167,7 @@ export async function buildConversationContext(input: BuildContextInput): Promis
     : DEFAULT_SYSTEM_PROMPT;
   const toolRegistry = getToolRegistry();
   const agentInstructionText = buildAgentSystemInstruction(toolRegistry);
-  const providerTools = toolRegistry.listTools().map((t) => ({
+  const providerTools = toolRegistry.listTools({ includeInternal: false }).map((t) => ({
     type: "function" as const,
     function: {
       name: t.name,
@@ -216,6 +227,11 @@ export async function buildConversationContext(input: BuildContextInput): Promis
     },
   ];
 
+  const activeUserTaint = await hasActiveUserTaintWindow(userId).catch(() => false);
+  const contextTainted = Boolean(
+    taintedByMemory || historicalStrings.length > 0 || activeUserTaint
+  );
+
   // 7. Attach safe internal observability diagnostics
   const totalLatency = Date.now() - startTotal;
   const diagnostics: ContextDiagnostics = {
@@ -257,8 +273,10 @@ export async function buildConversationContext(input: BuildContextInput): Promis
       recentMessages: recentLatency,
       totalContextBuild: totalLatency,
     },
+    taintedByUntrustedData: contextTainted,
   };
 
   finalMessages.diagnostics = diagnostics;
+  finalMessages.tainted = contextTainted;
   return finalMessages;
 }

@@ -293,7 +293,18 @@ export class PostgresCheckpointSaver extends BaseCheckpointSaver {
     }
   }
 
-  async deleteThread(threadId: string): Promise<void> {
+  async deleteThread(threadId: string, userId?: string): Promise<void> {
+    if (userId) {
+      await query(
+        `DELETE FROM public.agent_checkpoint_writes WHERE thread_id = $1 AND user_id = $2`,
+        [threadId, userId]
+      );
+      await query(`DELETE FROM public.agent_checkpoints WHERE thread_id = $1 AND user_id = $2`, [
+        threadId,
+        userId,
+      ]);
+      return;
+    }
     await query(`DELETE FROM public.agent_checkpoint_writes WHERE thread_id = $1`, [threadId]);
     await query(`DELETE FROM public.agent_checkpoints WHERE thread_id = $1`, [threadId]);
   }

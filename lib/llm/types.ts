@@ -25,6 +25,8 @@ export interface GenerateInput {
   temperature?: number;
   signal?: AbortSignal;
   deadlineMs?: number;
+  responseFormat?: { type: "json_object" | "text" };
+  onToken?: (delta: string) => void;
   tools?: Array<{
     type: "function";
     function: {

@@ -146,7 +146,6 @@ export interface PendingActionDto {
     draftId?: string;
     [key: string]: unknown;
   };
-  contentHash: string;
   status: ActionStatus;
   executionResult?: Record<string, unknown> | null;
   errorMessage?: string | null;

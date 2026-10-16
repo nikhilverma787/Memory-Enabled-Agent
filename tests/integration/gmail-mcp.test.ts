@@ -9,6 +9,8 @@ import {
   hashCanonicalPayload,
 } from "@/lib/security/encryption";
 import { gmailOAuth, createMockOAuthTokenExchanger } from "@/lib/integrations/gmail/gmail-oauth";
+import { gmailService } from "@/lib/integrations/gmail/gmail-service";
+import { createMockGmailTransport } from "@/tests/helpers/mock-gmail-transport";
 import { approvalService } from "@/lib/agent/approval/approval-service";
 import { getToolRegistry } from "@/lib/agent/tools/registry";
 import { getToolExecutor } from "@/lib/agent/tools/executor";
@@ -37,13 +39,15 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       [userA, userB]
     );
 
-    // Register Gmail tools and inject test OAuth token exchanger
+    // Register Gmail tools and inject test OAuth token exchanger + mock Gmail transport
     const registry = getToolRegistry();
     registry.registerGmailTools();
     gmailOAuth.setTokenExchanger(createMockOAuthTokenExchanger("usera-gmail@gmail.com"));
+    gmailService.setTransport(createMockGmailTransport());
   });
 
   afterAll(async () => {
+    gmailService.resetTransport();
     await query(`DELETE FROM public.action_audit_log WHERE user_id IN ($1, $2)`, [userA, userB]);
     await query(`DELETE FROM public.pending_actions WHERE user_id IN ($1, $2)`, [userA, userB]);
     await query(`DELETE FROM public.user_integrations WHERE user_id IN ($1, $2)`, [userA, userB]);
@@ -66,7 +70,11 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
 
     it("should fail decryption if authTag or ciphertext is tampered with", () => {
       const encrypted = encryptData("my-secret-token");
-      const tampered = { ...encrypted, encrypted: encrypted.encrypted.replace(/.$/, "0") };
+      const lastChar = encrypted.encrypted.slice(-1) === "0" ? "1" : "0";
+      const tampered = {
+        ...encrypted,
+        encrypted: `${encrypted.encrypted.slice(0, -1)}${lastChar}`,
+      };
 
       expect(() => decryptData(tampered)).toThrow();
     });
@@ -396,10 +404,11 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       expect(res.status).toBe(201);
       const data = await res.json();
       expect(data.actionId).toBeDefined();
+      expect(data.contentHash).toBeUndefined();
       expect(data.status).toBe("waiting_for_approval");
       expect(data.preview.to).toBe("partner@example.com");
 
-      // MCP / programmatic Bearer tokens MUST be rejected on interactive approval endpoints (H-4)
+      // MCP / programmatic Bearer tokens MUST be rejected on interactive approval endpoints
       const { POST: approvePost } = await import("@/app/api/v1/actions/[id]/approve/route");
       const bearerApproveReq = new Request(
         `http://localhost:3000/api/v1/actions/${data.actionId}/approve`,
@@ -410,7 +419,7 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
             Origin: "http://localhost:3001",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ contentHash: data.contentHash }),
+          body: JSON.stringify({ confirmed: true }),
         }
       );
       const bearerApproveRes = await approvePost(bearerApproveReq, {
@@ -428,7 +437,7 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
             Origin: "http://localhost:3001",
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ contentHash: data.contentHash }),
+          body: JSON.stringify({ confirmed: true, expectedPayload: data.preview }),
         }
       );
 
@@ -440,16 +449,26 @@ describe("Gmail MCP Integration & Human-in-the-Loop Approval Suite", () => {
       expect(approveData.status).toBe("sent");
     });
 
-    it("GET /api/v1/actions/pending should return waiting actions", async () => {
+    it("GET /api/v1/actions/pending should require interactive cookie and omit contentHash", async () => {
       const { GET } = await import("@/app/api/v1/actions/pending/route");
-      const req = new Request("http://localhost:3000/api/v1/actions/pending", {
+      const bearerReq = new Request("http://localhost:3000/api/v1/actions/pending", {
         headers: { Authorization: `Bearer ${userAToken}` },
+      });
+      const bearerRes = await GET(bearerReq);
+      expect(bearerRes.status).toBe(403);
+
+      const req = new Request("http://localhost:3000/api/v1/actions/pending", {
+        headers: { Cookie: `session_token=${userAToken}` },
       });
 
       const res = await GET(req);
       expect(res.status).toBe(200);
       const data = await res.json();
       expect(Array.isArray(data.actions)).toBe(true);
+      for (const a of data.actions as Array<Record<string, unknown>>) {
+        expect(a.contentHash).toBeUndefined();
+        expect(a.content_hash).toBeUndefined();
+      }
     });
   });
 });

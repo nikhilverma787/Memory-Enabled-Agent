@@ -13,11 +13,11 @@ export const GET = withApiHandler(async (req: Request) => {
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
 
-  if (adminEmails.length > 0 && !adminEmails.includes(user.email.toLowerCase())) {
-    throw ApiError.forbidden("Admin privileges required to view system diagnostics.");
+  if (adminEmails.length === 0) {
+    throw ApiError.forbidden("System diagnostics is disabled: ADMIN_EMAILS is not configured.");
   }
-  if (adminEmails.length === 0 && process.env.NODE_ENV === "production") {
-    throw ApiError.forbidden("ADMIN_EMAILS must be configured for production diagnostics access.");
+  if (!adminEmails.includes(user.email.toLowerCase())) {
+    throw ApiError.forbidden("Admin privileges required to view system diagnostics.");
   }
 
   const start = Date.now();

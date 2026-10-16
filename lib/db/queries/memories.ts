@@ -17,6 +17,10 @@ export interface Memory {
   expires_at: string | null;
   created_at: string;
   updated_at: string;
+  provenance?: "user_ui" | "extraction" | "agent_tool";
+  source_evidence?: string | null;
+  tainted?: boolean;
+  confirmed?: boolean;
   retrieval_source?: "vector" | "fts";
 }
 
@@ -33,6 +37,10 @@ export interface CreateMemoryOptions {
   key?: string | null;
   confidence?: number;
   expiresAt?: string | null;
+  provenance?: "user_ui" | "extraction" | "agent_tool";
+  sourceEvidence?: string | null;
+  tainted?: boolean;
+  confirmed?: boolean;
 }
 
 const STOP_WORDS = new Set([
@@ -98,7 +106,8 @@ export async function listMemoriesForUser(
   const params: unknown[] = [userId, status];
   let sql = `
     SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-           confidence, expires_at, created_at, updated_at
+           confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+           created_at, updated_at
     FROM public.memories
     WHERE user_id = $1 AND status = $2
   `;
@@ -138,6 +147,10 @@ export async function createMemoryForUser(
   let key: string | null = null;
   let confidence = 1.0;
   let expiresAt: string | null = null;
+  let provenance: "user_ui" | "extraction" | "agent_tool" = "user_ui";
+  let sourceEvidence: string | null = null;
+  let tainted = false;
+  let confirmed = true;
 
   if (typeof categoryOrOptions === "string") {
     category = categoryOrOptions;
@@ -150,6 +163,12 @@ export async function createMemoryForUser(
       confidence = Math.max(0, Math.min(1, categoryOrOptions.confidence));
     }
     expiresAt = categoryOrOptions.expiresAt || null;
+    if (categoryOrOptions.provenance) provenance = categoryOrOptions.provenance;
+    if (categoryOrOptions.sourceEvidence !== undefined) {
+      sourceEvidence = categoryOrOptions.sourceEvidence;
+    }
+    if (categoryOrOptions.tainted !== undefined) tainted = Boolean(categoryOrOptions.tainted);
+    if (categoryOrOptions.confirmed !== undefined) confirmed = Boolean(categoryOrOptions.confirmed);
   } else if (legacySessionId) {
     sourceSessionId = legacySessionId;
   }
@@ -170,11 +189,13 @@ export async function createMemoryForUser(
   const result = await query<Memory>(
     `INSERT INTO public.memories (
        user_id, content, category, key, source_session_id, status, confidence, expires_at,
+       provenance, source_evidence, tainted, confirmed,
        embedding_model, embedding, embedding_vec
      )
-     VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10::vector)
+     VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14::vector)
      RETURNING id, user_id, source_session_id, key, category, content, embedding_model, status,
-               confidence, expires_at, created_at, updated_at`,
+               confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+               created_at, updated_at`,
     [
       userId,
       content,
@@ -183,6 +204,10 @@ export async function createMemoryForUser(
       sourceSessionId,
       confidence,
       expiresAt,
+      provenance,
+      sourceEvidence,
+      tainted,
+      confirmed,
       embeddingModelName,
       embeddingVector,
       vectorSql,
@@ -221,6 +246,10 @@ export async function updateMemoryForUser(
     key?: string | null;
     confidence?: number;
     expiresAt?: string | null;
+    provenance?: "user_ui" | "extraction" | "agent_tool";
+    sourceEvidence?: string | null;
+    tainted?: boolean;
+    confirmed?: boolean;
   }
 ): Promise<Memory | null> {
   const fields: string[] = [];
@@ -265,11 +294,28 @@ export async function updateMemoryForUser(
     fields.push(`expires_at = $${paramIndex++}`);
     values.push(updates.expiresAt);
   }
+  if (updates.provenance !== undefined) {
+    fields.push(`provenance = $${paramIndex++}`);
+    values.push(updates.provenance);
+  }
+  if (updates.sourceEvidence !== undefined) {
+    fields.push(`source_evidence = $${paramIndex++}`);
+    values.push(updates.sourceEvidence);
+  }
+  if (updates.tainted !== undefined) {
+    fields.push(`tainted = $${paramIndex++}`);
+    values.push(updates.tainted);
+  }
+  if (updates.confirmed !== undefined) {
+    fields.push(`confirmed = $${paramIndex++}`);
+    values.push(updates.confirmed);
+  }
 
   if (fields.length === 0) {
     const existing = await query<Memory>(
       `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-              confidence, expires_at, created_at, updated_at
+              confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+              created_at, updated_at
        FROM public.memories WHERE id = $1 AND user_id = $2 LIMIT 1`,
       [memoryId, userId]
     );
@@ -283,7 +329,8 @@ export async function updateMemoryForUser(
     SET ${fields.join(", ")}
     WHERE id = $1 AND user_id = $2
     RETURNING id, user_id, source_session_id, key, category, content, embedding_model, status,
-              confidence, expires_at, created_at, updated_at
+              confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+              created_at, updated_at
   `;
 
   const result = await query<Memory>(sql, values);
@@ -297,11 +344,18 @@ export async function supersedeMemoryForUser(
   newCategory?: MemoryCategory,
   newKey?: string | null,
   confidence?: number,
-  expiresAt?: string | null
+  expiresAt?: string | null,
+  provenanceOptions?: {
+    provenance?: "user_ui" | "extraction" | "agent_tool";
+    sourceEvidence?: string | null;
+    tainted?: boolean;
+    confirmed?: boolean;
+  }
 ): Promise<Memory | null> {
   return withTransaction(async (client) => {
     const existingRes = await client.query<Memory>(
-      `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status, confidence, expires_at
+      `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
+              confidence, expires_at, provenance, source_evidence, tainted, confirmed
        FROM public.memories
        WHERE id = $1 AND user_id = $2 AND status = 'active'
        FOR UPDATE`,
@@ -323,12 +377,30 @@ export async function supersedeMemoryForUser(
     const key = newKey !== undefined ? newKey : existing.key;
     const resolvedConfidence = confidence !== undefined ? confidence : (existing.confidence ?? 1.0);
     const resolvedExpiresAt = expiresAt !== undefined ? expiresAt : existing.expires_at;
+    const resolvedProvenance = provenanceOptions?.provenance || existing.provenance || "user_ui";
+    const resolvedSourceEvidence =
+      provenanceOptions?.sourceEvidence !== undefined
+        ? provenanceOptions.sourceEvidence
+        : (existing.source_evidence ?? null);
+    const resolvedTainted =
+      provenanceOptions?.tainted !== undefined
+        ? provenanceOptions.tainted
+        : Boolean(existing.tainted);
+    const resolvedConfirmed =
+      provenanceOptions?.confirmed !== undefined
+        ? provenanceOptions.confirmed
+        : (existing.confirmed ?? true);
 
     // Insert replacement version
     const insertRes = await client.query<Memory>(
-      `INSERT INTO public.memories (user_id, content, category, key, source_session_id, status, confidence, expires_at)
-       VALUES ($1, $2, $3, $4, $5, 'active', $6, $7)
-       RETURNING id, user_id, source_session_id, key, category, content, embedding_model, status, confidence, expires_at, created_at, updated_at`,
+      `INSERT INTO public.memories (
+         user_id, content, category, key, source_session_id, status, confidence, expires_at,
+         provenance, source_evidence, tainted, confirmed
+       )
+       VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11)
+       RETURNING id, user_id, source_session_id, key, category, content, embedding_model, status,
+                 confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+                 created_at, updated_at`,
       [
         userId,
         newContent,
@@ -337,6 +409,10 @@ export async function supersedeMemoryForUser(
         existing.source_session_id || null,
         resolvedConfidence,
         resolvedExpiresAt,
+        resolvedProvenance,
+        resolvedSourceEvidence,
+        resolvedTainted,
+        resolvedConfirmed,
       ]
     );
 
@@ -396,7 +472,8 @@ export async function searchUserMemories(
     const vectorStr = `[${queryVector.join(",")}]`;
     const res = await query<Memory>(
       `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-              confidence, expires_at, created_at, updated_at,
+              confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+              created_at, updated_at,
               (1 - (embedding_vec <=> $2::vector)) AS rank
        FROM public.memories
        WHERE user_id = $1
@@ -425,7 +502,8 @@ export async function searchUserMemories(
 
   const result = await query<Memory>(
     `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-            confidence, expires_at, created_at, updated_at,
+            confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+            created_at, updated_at,
             ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
      FROM public.memories
      WHERE user_id = $1
@@ -491,7 +569,8 @@ export async function retrieveRelevantMemoriesForContext(
     const vectorRows = await query<Memory & { dist: number }>(
       `(
          SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-                confidence, expires_at, created_at, updated_at,
+                confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+                created_at, updated_at,
                 (embedding_vec <=> $2::vector) AS dist
          FROM public.memories
          WHERE user_id = $1
@@ -507,7 +586,8 @@ export async function retrieveRelevantMemoriesForContext(
        UNION ALL
        (
          SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-                confidence, expires_at, created_at, updated_at,
+                confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+                created_at, updated_at,
                 (embedding_vec <=> $2::vector) AS dist
          FROM public.memories
          WHERE user_id = $1
@@ -540,7 +620,8 @@ export async function retrieveRelevantMemoriesForContext(
   if (keywords.length > 0) {
     const contextualRes = await query<Memory>(
       `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-              confidence, expires_at, created_at, updated_at,
+              confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+              created_at, updated_at,
               ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
        FROM public.memories
        WHERE user_id = $1
@@ -563,7 +644,8 @@ export async function retrieveRelevantMemoriesForContext(
 
     const globalRes = await query<Memory>(
       `SELECT id, user_id, source_session_id, key, category, content, embedding_model, status,
-              confidence, expires_at, created_at, updated_at,
+              confidence, expires_at, provenance, source_evidence, tainted, confirmed,
+              created_at, updated_at,
               ts_rank(to_tsvector('english', content), to_tsquery('english', $2)) AS rank
        FROM public.memories
        WHERE user_id = $1
@@ -604,4 +686,37 @@ export async function retrieveRelevantMemoriesForContext(
   }
 
   return [...combinedGlobals, ...combinedContextuals];
+}
+
+/**
+ * Records an untrusted external content ingestion window for the user so even stateless
+ * MCP tool calls enforce taint propagation before allowing state-changing mutations.
+ */
+export async function markUserTaintWindow(
+  userId: string,
+  sourceTool: string,
+  ttlMinutes = 15
+): Promise<void> {
+  if (!userId) return;
+  await query(
+    `INSERT INTO public.user_taint_windows (user_id, source_tool, tainted_until, updated_at)
+     VALUES ($1, $2, now() + ($3 || ' minutes')::interval, now())
+     ON CONFLICT (user_id) DO UPDATE
+     SET source_tool = EXCLUDED.source_tool,
+         tainted_until = GREATEST(public.user_taint_windows.tainted_until, EXCLUDED.tainted_until),
+         updated_at = now()`,
+    [userId, sourceTool, ttlMinutes]
+  );
+}
+
+export async function hasActiveUserTaintWindow(userId: string): Promise<boolean> {
+  if (!userId) return false;
+  const res = await query<{ active: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM public.user_taint_windows
+       WHERE user_id = $1 AND tainted_until > now()
+     ) AS active`,
+    [userId]
+  );
+  return Boolean(res.rows[0]?.active);
 }
